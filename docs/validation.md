@@ -2,7 +2,18 @@
 
 [English](../README.md) · [中文说明](../README.zh-CN.md) · [How it works](internals.md)
 
-## Automatic Git Bash discovery
+## What triggered the investigation
+
+During a Windows slowdown with one-second refreshes, a system-wide snapshot showed 18 running `taskkill.exe` processes. We timed the original status command and a shell that did no rendering. These observations predate the guard.
+
+| Command | Samples | Elapsed time | Calls over one second |
+| --- | ---: | ---: | ---: |
+| Original status command | 12 | 626–1,612 ms | 9 |
+| `bash -c true` | 5 | 569–1,501 ms | 4 |
+
+Even an empty shell could outlast the refresh interval. When another refresh arrived while an older command was still running, Claude could start a tree cancellation. Repeated cleanup across terminals could then add enough load to delay more launches. The snapshot alone cannot tell us which process caused the initial stall or how many of the 18 helpers belonged to Claude.
+
+## Controlled tests with automatic Git Bash discovery
 
 On 2026-12-29 the guard handled **97 of 97** status cancellations for renders that began after it became ready. Three more targeted renders that began before readiness. Claude used its native cleanup path for those requests.
 
@@ -10,7 +21,9 @@ The tests used Windows, native Claude Code 2.1.358, Git for Windows, 64-bit CPyt
 
 ### Slow renders
 
-Six tests used the exact packaged commands. A test-only Bash startup file delayed selected status renders by 2.4 seconds. Claude initiated each cancellation. The totals include any additional status cancellations in the observation window, including those from a prewarmed CLI in the same test profile.
+To isolate the effect of overlap, we delayed individual renders in six tests using the exact packaged commands. A test-only Bash startup file added 2.4 seconds to selected renders while the CLI kept its one-second refresh interval. Claude initiated each cancellation. The shipped commands contain no such delay.
+
+We counted all status cancellations in the observation window, including requests from a prewarmed CLI in the same test profile.
 
 | Scenario | Delayed renders | Handled after readiness | Native during startup |
 | --- | ---: | ---: | ---: |
@@ -46,3 +59,5 @@ python -I -S -B -X utf8 checks/run_checks.py
 ```
 
 The suite checks the packaged commands against the source, tests the renderer and exercises the installer and rollback. Windows checks cover process identity, cancellation scope, pipe clients, session rebinding and watchdog recovery. These checks do not reproduce the multi-window CLI run. For a new manual test, use a separate profile, a fresh CLI and the [diagnostic events](internals.md#checking-a-new-session).
+
+To identify this specific problem, match the target PIDs of repeated `taskkill.exe` requests from one Claude process to the PIDs of its previous status commands. A slow display or a high system-wide count of helpers alone cannot establish that link. With the guard enabled, a `cancel_status` event whose `target` matches the `pid` of an earlier `render` event identifies a handled cancellation. During normal operation you can see many `served` events without a cancellation.

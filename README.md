@@ -2,7 +2,7 @@
 
 [中文说明](README.zh-CN.md) · [How it works](docs/internals.md) · [Windows test results](docs/validation.md)
 
-Keep Claude Code’s **one-second status line** and reduce the CPU cost of cancelling stale renders during Windows stalls. The renderer and its Windows cancellation guard travel together in your user `settings.json`.
+Keep Claude Code’s **one-second status line** while reducing the CPU cost of cancelling old renders during Windows stalls. If you only want the display below, you can run [renderer.py](source/renderer.py) on its own.
 
 ```text
 [My Model · HIGH] 75K/200K(38%) | ↑110K ↓3K ⚡60K(80%) $0.50 | +35/-2 | 20m25s ⠸
@@ -16,15 +16,37 @@ Get-Content -Raw -Encoding utf8 examples/status.json | python -I -S -B -X utf8 s
 
 The line shows model and effort, context usage, cumulative tokens in and out, the cached share of the current context, cost, line changes and elapsed time.
 
-## Why two commands?
+## How a Windows CPU spike can sustain itself
 
-During a stall, a new refresh can arrive before the previous one finishes. On Windows we saw Claude Code repeatedly launch `taskkill /T /F` to cancel those renders. Across several terminals, that cleanup can add CPU load right when the machine is struggling.
+**A new refresh can trigger a cancellation if the previous `statusLine` command is still running.** We reproduced this overlap on Windows by requesting a refresh every second and delaying selected renders by 2.4 seconds.
 
-1. `SessionStart` starts a watchdog and controller for each eligible new CLI process. **The controller attaches to that CLI as a Windows debugger.** It observes child creation and hosts the renderer.
-2. `statusLine` still runs once per refresh. Git Bash normally uses builtins to send JSON to the renderer over a local named pipe. If the connection is unavailable, it can run Python directly.
-3. When Claude cancels a registered render, the controller can stop its private Windows Job Object and complete the matching `taskkill.exe` request before the helper walks the process tree. Other commands keep their usual cleanup behavior.
+1. Claude Code starts `taskkill /PID <pid> /T /F` to cancel the previous render and its descendants.
+2. Finding and stopping those processes costs CPU time. Several terminals can incur that cost at once.
+3. The extra load can slow the next Bash launch or render enough to trigger another cancellation. A brief stall can then turn into sustained CPU load.
 
-Claude still creates the helper. Debug events have a cost, and rendering can still stall. The guard adds no refresh throttling or deliberate frame skipping. In [six isolated Windows tests](docs/validation.md), it handled **97 of 97** cancellations while ready. Three more during startup used native cleanup.
+A single slow refresh need not start this cycle. During the [original investigation](docs/validation.md#what-triggered-the-investigation), four of five `bash -c true` calls took over a second. Starting and exiting the shell alone could consume the entire refresh interval.
+
+## Why use a debugger to handle cancellation?
+
+We want the elapsed time to update every second, so the guard leaves Claude’s refresh schedule intact and never deliberately skips a refresh. The display can still pause. Our goal is to keep cleanup from making a stall worse.
+
+| What you need | Where to start |
+| --- | --- |
+| Just the display | Run `source/renderer.py` with Python and feed it Claude’s JSON on stdin. It runs without the debugger or cancellation guard. |
+| Less frequent updates are fine | Try a longer interval in your current setup. This reduces the chance of overlap. The guard in this project requires `refreshInterval` to be `1`. |
+| You need one-second updates and see repeated cancellations | Use the full installation below. The resident renderer avoids repeated Python launches. The controller reduces the cost of cancelling stale renders. |
+
+Claude decides how to cancel an old render. The rendering script has no control over that decision. `SessionStart` starts a controller and its watchdog for each eligible new CLI. **The controller attaches to that CLI as a Windows debugger** so it can observe child processes as Claude creates them. The watchdog tries to restart the controller if it crashes.
+
+Each refresh still launches Git Bash, which normally sends the input to the controller over a local pipe. The controller assigns each verified render to a private Windows Job Object. When Claude cancels a render, it still creates `taskkill.exe`. For a matching request, the controller stops the job before the helper walks the process tree. Other requests keep their usual cleanup behavior.
+
+The [trade-off](docs/internals.md#why-observe-the-cli) is that the resident processes and debug events cost resources even when nothing gets cancelled. In [six isolated tests](docs/validation.md#slow-renders), the guard handled **97 of 97** cancellations for renders that began after it was ready. Claude used native cleanup for three more renders that began during startup.
+
+## Why put the code in `settings.json`?
+
+Our machines sync only Claude Code’s user settings. A command that points to a local script would sync the path and leave the script behind. Embedding the runtime lets us move the paired `SessionStart` and `statusLine` commands together. Each machine still needs its own dependencies.
+
+**The same cancellation design could run from external files** if you distribute them separately. This repository currently ships the full guard only in the embedded format. To stay within the [project’s 7,800-byte budget per command](docs/internals.md#why-embed-the-runtime), the builder compresses the code, encodes it with Base85 and splits it across both fields. That makes the generated commands hard to review. Read or edit the [source files](source/), then [rebuild](#build-from-source) and update both commands together.
 
 ## Requirements
 

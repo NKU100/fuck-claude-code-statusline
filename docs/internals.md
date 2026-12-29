@@ -16,6 +16,21 @@ claude.exe
 
 The startup shell and bootstrap exit after launching the watchdog. The renderer is a function inside the controller. It needs no separate resident process. On the POSIX branch, the startup hook exits and `python3` renders from stdin.
 
+### Why observe the CLI?
+
+**Claude owns the cancellation decision.** A renderer can finish faster, but it cannot choose how its parent cleans up a previous invocation. [The original timing samples](validation.md#what-triggered-the-investigation) show why faster formatting alone leaves a gap. Under load, Bash could take longer than a refresh interval just to start and exit.
+
+The controller reduces the work of rendering each line and the cost of cancelling an unfinished render. Those choices have separate trade-offs.
+
+| Decision | Benefit | Cost or limitation |
+| --- | --- | --- |
+| Serve renders from the controller over a local pipe | A successful request avoids starting a Python interpreter for that refresh. | Claude still starts Git Bash. A pipe connection can fail. |
+| Observe child creation on the owning CLI | The controller can identify the render when it starts, then match the cancellation request before the helper walks the tree. | The debugger receives events even for unrelated children and must release them promptly. |
+| Give each render its own Windows Job Object | Windows tracks descendants as they start. Cancelling one job leaves other renders and tools alone. | Each job consumes handles. If the controller cannot verify the target, Claude uses native cleanup. |
+| Start one controller and watchdog per eligible CLI through `SessionStart` | The guard survives individual refreshes. The watchdog can restart a failed controller for the same CLI. | Two Python processes stay resident per protected CLI. Startup and recovery leave short gaps in protection. |
+
+Increasing the interval can reduce overlap. Skipping a refresh would also give the previous render more time. We want elapsed time to advance once a second, so the guard leaves the refresh schedule to Claude. Both the [controller](../source/controller.py) and the [watchdog](../source/watchdog.py) check that `refreshInterval` is `1`. Changing that setting can end protection.
+
 ### Who can start the guard?
 
 [bootstrap.py](../source/bootstrap.py) checks the platform, CLI entry point and settings pair. [controller.py](../source/controller.py) checks the event, session ID, actual parent chain, exact Bash command, Claude executable name and process creation time. A new attachment requires a live, undebugged CLI no more than 120 seconds old. There is no scan for open windows.
@@ -60,6 +75,16 @@ Diagnostics are off by default. To observe a new test launch, set `CLAUDE_STATUS
 | `rollback` | The controller detected a settings change and is leaving. |
 
 The absence of `cancel_status` during normal work is expected if no renders were cancelled. To distinguish a healthy service from standalone Python, look for `ready` followed by recurring `served` events.
+
+## Why embed the runtime?
+
+Our devices sync `settings.json`. They can have different installation paths and no shared checkout. A local script path would require a second way to distribute and update the script. The paired commands carry the Python and shell code themselves. Git for Windows and Python remain local prerequisites on Windows.
+
+The two entry points solve a lifetime problem. Claude can cancel any individual `statusLine` invocation, so `SessionStart` verifies the CLI and starts supervision outside the render’s process tree. The guard stays alive when a render ends. Each `statusLine` invocation can still render independently on macOS or when the Windows pipe is unavailable.
+
+The split payload solves a separate size problem. The builder sets a project budget of **7,800 UTF-8 bytes per command**. For the [tested build](validation.md#controlled-tests-with-automatic-git-bash-discovery), the compressed payload alone is 10,345 bytes. Encoding those same bytes produces 12,932 ASCII characters with Base85 or 13,796 with Base64. Base85 leaves 864 more characters for the two commands combined. The comparison excludes shell and Python wrappers.
+
+An external-file implementation could keep the same per-render jobs and cancellation checks. It would need to load and verify the files on each machine. This build’s [bootstrap](../source/bootstrap.py) expects a matching payload inside the status command, so replacing it with a path to [renderer.py](../source/renderer.py) gives you the display alone. The installer ships the complete guard only as a pair of embedded commands.
 
 ## Build and verification
 
