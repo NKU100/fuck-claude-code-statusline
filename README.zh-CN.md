@@ -24,7 +24,7 @@ Windows 忙起来时，上一次状态栏可能还没画完，下一次刷新已
 
 这里仍会创建 `taskkill.exe`。保护就绪后，匹配的请求可以省去它遍历进程树的工作。代码没有增加降频或主动跳帧策略。调试事件本身有开销，启动、恢复和系统繁忙时仍可能出现停顿。
 
-在一次 Windows 隔离验证中，保护就绪期间接管了 **40/40** 次状态栏取消，首次启动和故障恢复期间另有 **7 次**走了系统原有路径。[查看分组数据与限制](docs/validation.md)
+在六轮 Windows 隔离测试中，保护就绪后接管了 **97/97** 次状态栏取消，冷启动时另有 **3 次**走了系统原有路径。[查看分组数据与限制](docs/validation.md)
 
 ## 使用前检查
 
@@ -35,21 +35,13 @@ Windows 忙起来时，上一次状态栏可能还没画完，下一次刷新已
 
 仅使用 Python 标准库。请先审阅[源码](source/)和[工作原理](docs/internals.md)。如果设备策略不允许调试、已有调试器附加或 CLI 的内部行为发生变化，Windows 保护可能无法工作。即使只走独立渲染，状态栏也能正常显示。可在单独的测试终端中启用[诊断日志](docs/internals.md#checking-a-new-session)，查看是否有 `ready` 和连续的 `served` 事件。
 
-Windows 下请核对用户设置中已有的 `env.CLAUDE_CODE_GIT_BASH_PATH`，使它指向本机真实的 `bash.exe`。以下示例使用 Git 默认安装路径。请保留已有的其他字段。
+Windows 下无需填写 `env.CLAUDE_CODE_GIT_BASH_PATH`。保护启动时会核对 Git Bash 的实际路径、父进程和命令，支持直接启动以及通过 Git 自带的 `bin/bash.exe` 启动。请确保 `git.exe` 在钩子环境的 `PATH` 中，且和 `usr/bin/bash.exe` 来自同一套 Git for Windows。无法确认身份时，Claude 保留原有的取消逻辑。
 
-```json
-{
-  "env": {
-    "CLAUDE_CODE_GIT_BASH_PATH": "C:/Program Files/Git/usr/bin/bash.exe"
-  }
-}
-```
-
-各设备需要自行安装依赖并核对路径。项目本身没有同步服务，也不要求把整个用户配置放进 Git。同步时必须同时带上两个命令。完整配置和备份可能包含凭据，请勿公开。
+各设备只需同步两条命令并安装本机依赖。安装器会保留已存在的环境变量。若以前手动指定过 Bash，Claude 自身仍可能使用该路径，跨设备同步前请检查旧路径是否适用。不要公开完整设置或备份，其中可能包含凭据。
 
 ## 安装和回滚
 
-在仓库根目录或解压后的目录运行。macOS 将命令中的 `python` 换成 `python3`。如果 Git 安装位置特殊，运行离线检查前可在当前终端用环境变量 `CLAUDE_CODE_GIT_BASH_PATH` 指明 Git 的 `usr/bin/bash.exe`。
+在仓库根目录或解压后的目录运行。macOS 将命令中的 `python` 换成 `python3`。
 
 **1. 离线检查并预览目标文件。** 检查使用临时配置和测试进程。第二条命令只读，会显示目标路径。
 
@@ -58,7 +50,7 @@ python -I -S -B -X utf8 checks/run_checks.py
 python -I -S -B -X utf8 update_settings.py
 ```
 
-默认读取 `~/.claude/settings.json`。如果设置了 `CLAUDE_CONFIG_DIR`，则使用该绝对目录下的 `settings.json`。也可在每次预览、安装和回滚时给 `update_settings.py` 加 `--file "完整的 settings.json 路径"`，优先级最高。文件须已存在，为未链接的普通 UTF-8 JSON 文件。
+默认读取 `~/.claude/settings.json`。如果设置了 `CLAUDE_CONFIG_DIR`，则使用该绝对目录下的 `settings.json`。也可在每次预览、安装和回滚时给 `update_settings.py` 加 `--file "完整的 settings.json 路径"`，优先级最高。文件须已存在，为未链接的普通 UTF-8 JSON 文件。Windows 下请传完整长路径，安装器会拒绝含有 8.3 短文件名的路径。
 
 **2. 确认目标路径后合并。** 请先结束需要保持旧版保护的会话。修改共享设置可能使原有保护自动退出。安装后新开一个 Claude 会话。
 

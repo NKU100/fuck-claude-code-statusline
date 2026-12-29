@@ -2,36 +2,40 @@
 
 [English](../README.md) · [中文说明](../README.zh-CN.md) · [How it works](internals.md)
 
-## What the measurements show
+## Automatic Git Bash discovery
 
-With the guard ready, all **40 observed cancellation requests** for registered status renders went through their private jobs. Another seven requests fell in startup or recovery windows and used native cleanup. These observations measure which cancellation path ran. They do not quantify CPU savings or guarantee smooth rendering.
+On 2026-12-29 the guard handled **97 of 97** status cancellations for renders that began after it became ready. Three more targeted renders that began before readiness. Claude used its native cleanup path for those requests.
 
-### Test setup
+The tests used Windows, native Claude Code 2.1.358, Git for Windows, 64-bit CPython 3.15.3 and a one-second refresh interval. Each launch used a new home, work directory, terminal, private daemon and Windows jobs. The model endpoint was a loopback stub. Both the launch environment and test settings omitted `CLAUDE_CODE_GIT_BASH_PATH`. The tested fragment SHA-256 was `9bb5a9804f48893bdb8ee6ea256a781525958cec5cb0fb2e4967536204183e10`.
 
-The integration runs on 2026-12-29 used Windows, native Claude Code 2.1.358, Git Bash, 64-bit CPython 3.15.3 and a one-second refresh interval. The CLI ran in separate test profiles, workspaces and Windows jobs with a loopback model stub. The fragment SHA-256 was `c980f92e1937700085f1c3d96c8188956ea0ab297e34be622b8e36b7ffb2a2ba`.
+### Slow renders
 
-Process creation and exit records were correlated with the controller’s registration, reply and cancellation events. Counts include the target CLIs, their foreground companions and prewarmed CLIs. The totals exclude shutdown cleanup, renders after rollback and a separate delay experiment. Only aggregate results are included here to keep host and process identifiers private.
+Six tests used the exact packaged commands. A test-only Bash startup file delayed selected status renders by 2.4 seconds. Claude initiated each cancellation. The totals include any additional status cancellations in the observation window, including those from a prewarmed CLI in the same test profile.
 
-| State at refresh | Bash starts | Service replies | Separate Python starts | Cancel requests | Handled by controller |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Before first readiness | 21 | 0 | 21 | 4 | 0 |
-| Ready | 415 | 398 | 6 | 40 | 40 |
-| Overlapping a forced failure and recovery | 3 | 0 | 3 | 3 | 0 |
-| **Total** | **439** | **398** | **30** | **47** | **40** |
+| Scenario | Delayed renders | Handled after readiness | Native during startup |
+| --- | ---: | ---: | ---: |
+| Foreground | 10 | 10 / 10 | 0 |
+| Cold start | 10 | 9 / 9 | 1 |
+| Background and return | 20 | 28 / 28 | 0 |
+| Three concurrent terminals | 48 | 50 / 50 | 2 |
+| **Total** | **88** | **97 / 97** | **3** |
 
-Columns overlap. A reply can precede a cancellation. During the ready period, all 415 shells were registered and 25 of the 40 requests arrived while the target was still running. All 17 starts without a service reply received a cancellation request. Six of those starts also launched Python separately.
+Of the 88 delayed renders, 86 began with protection ready and two began during startup. A further 12 cancellation requests concerned other renders in these same test profiles. Of the 97 handled requests, 61 targeted a Git wrapper and 36 targeted a directly launched Bash. Three arrived after the target had already exited. Each test observed at least five service replies after delays ended. A separate instrumented command delayed the pipe client after the handshake. It yielded another 10 handled requests, excluded above.
 
-### Other observations
+Each counted request had a matching helper process, target and exit timing. The process observer missed one process in a cold-start run and one in a separate baseline run. Neither gap prevented correlation of the status renders and requests reported here.
 
-| Scenario | Result |
-| --- | --- |
-| Background and resume | In one background run the same controller remained active across a resume after 124.83 seconds. Across 115 consecutive launch intervals, the median was 1,000 ms and the range was 482–2,350 ms. Actual screen paint times can differ. |
-| Controller crash | The original watchdog restored protection after 2,444 ms in one trial. Claude stayed alive. Six consecutive replies followed recovery, then another six after `/clear` changed the session ID. |
-| Deliberately slow render | A separate instrumented command delayed one render by 2.4 seconds. The shell was cancelled after 975 ms. The next five refreshes received service replies without starting standalone Python. The delay is absent from the shipped fragment. |
-| Configuration change | Changing `padding` left the guard active. Editing whitespace in the status command caused the old controller and watchdog to exit after about 720 ms in one test. The CLI continued to run. |
-| Scope | A simulated SDK invocation and `/clear` on a CLI with no existing binding did not start protection. |
+### CPU measurements and limits
 
-Results are specific to this environment and workload. The POSIX command was exercised under Git sh on Windows. Native macOS behavior remains unverified. In particular, a visible status line can still be using the standalone renderer.
+Median CPU cycles per `taskkill.exe` process were 4,995,310 for the 97 handled requests and 594,258,710 for the three native startup requests. These are helper-process measurements. The startup sample is small and the cases were not matched for system load. Total CPU costs also include Claude, Bash, the controller and the watchdog. A cancellation can still take time. The longest observed helper lifetime among the handled requests was 848 ms.
+
+### Refresh, supervision and withdrawal
+
+- In a normal foreground run, all 21 refreshes after readiness received service replies without a separate Python renderer. Claude switched from wrapped to direct Bash in that session.
+- A second session ran for 125 seconds before a forced controller exit. Over 123 consecutive steady-state launch intervals the median was 1,000 ms and the range was 820–1,182 ms. These timings measure launches, not screen paints.
+- In two separate test profiles the original watchdog restored protection in 551 ms and 232 ms respectively. The second recovery happened after the time limit for a new attachment had elapsed. Both CLIs stayed alive and received six replies after recovery and six more after `/clear`.
+- Restoring the private settings backup in the second session ended both workers within 568 ms. The CLI was still alive without a debugger three seconds later.
+
+The test machine used a standard Git for Windows layout. Alternative installation roots were checked with synthetic process records. The POSIX shell branch ran under Git sh on Windows. Native macOS behavior remains unverified.
 
 ## Recheck a checkout
 
@@ -41,4 +45,4 @@ From the repository root, run the offline suite. It uses synthetic input, short-
 python -I -S -B -X utf8 checks/run_checks.py
 ```
 
-The suite checks the packaged commands against the source, tests the renderer and exercises the installer and rollback. Windows checks cover process identity, cancellation scope, pipe clients, session rebinding and watchdog recovery. These checks do not reproduce the historical multi-window CLI run. For a new manual test, use a separate profile, a fresh CLI and the [diagnostic events](internals.md#checking-a-new-session).
+The suite checks the packaged commands against the source, tests the renderer and exercises the installer and rollback. Windows checks cover process identity, cancellation scope, pipe clients, session rebinding and watchdog recovery. These checks do not reproduce the multi-window CLI run. For a new manual test, use a separate profile, a fresh CLI and the [diagnostic events](internals.md#checking-a-new-session).

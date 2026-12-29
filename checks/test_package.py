@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -12,8 +13,14 @@ HERE = Path(__file__).resolve().parent
 
 
 def git_bash_path():
-    default = Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe"
-    return Path(os.getenv("CLAUDE_CODE_GIT_BASH_PATH") or default)
+    git = shutil.which("git.exe")
+    if git:
+        exe = Path(git)
+        for root in exe.parents[:3]:
+            shell = root / "usr/bin/bash.exe"
+            if shell.is_file():
+                return shell
+    return Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe"
 
 
 BASH = git_bash_path()
@@ -28,7 +35,7 @@ def module(case):
 
 def original():
     return {
-        "env": {"CLAUDE_CODE_GIT_BASH_PATH": str(BASH), "EXISTING": "local-sentinel-private-value"},
+        "env": {"EXISTING": "local-sentinel-private-value"},
         "hooks": {
             "PreToolUse": [{"matcher": "Read", "hooks": [{"type": "command", "command": "true"}]}],
             "SessionStart": [
@@ -78,8 +85,16 @@ class Package(unittest.TestCase):
     def test_custom_git_bash_for_offline_checks(self):
         from unittest.mock import patch
 
-        with patch.dict(os.environ, {"CLAUDE_CODE_GIT_BASH_PATH": "D:/Git/usr/bin/bash.exe"}):
-            self.assertEqual(git_bash_path(), Path("D:/Git/usr/bin/bash.exe"))
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            git = Path(d) / "custom"
+            bash = git / "usr/bin/bash.exe"
+            bash.parent.mkdir(parents=True)
+            bash.touch()
+            for sub in ("cmd", "bin", "ucrt64/bin", "mingw64/bin"):
+                with self.subTest(sub=sub), patch("shutil.which", return_value=str(git / sub / "git.exe")):
+                    self.assertEqual(git_bash_path(), bash)
 
     def test_preserves_other_user_settings_and_hooks_on_repeat(self):
         mod = module(self)

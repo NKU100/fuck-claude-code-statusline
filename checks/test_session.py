@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch, Mock
 import assemble_config as build
 import controller as app
-from test_package import original
+from test_package import BASH, original
 
 
 class Gate(unittest.TestCase):
@@ -22,15 +22,28 @@ class Gate(unittest.TestCase):
         cls.tag = cls.start.split(";")[0].split("_")[-1]
         cls.expected = app.sha(cls.cmd)
 
+    def test_shell_configuration_is_not_the_process_identity(self):
+        import watchdog
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "settings.json"
+            data = build.make({})
+            for env in (None, {"CLAUDE_CODE_GIT_BASH_PATH": "Z:/OtherPC/usr/bin/bash.exe"}):
+                if env is not None:
+                    data["env"] = env
+                f.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(app.loaded(f, self.tag, self.expected), (self.cmd, self.start))
+                self.assertTrue(watchdog.enabled(f, self.expected, app.sha(self.start)))
+
     def test_only_the_exact_status_command_is_eligible(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "settings.json"
             path.write_text(json.dumps(self.data), encoding="utf-8")
             self.assertEqual(
                 app.loaded(path, self.tag, self.expected),
-                (self.data["env"]["CLAUDE_CODE_GIT_BASH_PATH"], self.cmd, self.start),
+                (self.cmd, self.start),
             )
-            for mode in ("render", "missing", "duplicate", "disabled", "interval", "shell"):
+            for mode in ("render", "missing", "duplicate", "disabled", "interval"):
                 data = json.loads(json.dumps(self.data))
                 if mode == "render":
                     data["statusLine"]["command"] += " "
@@ -42,8 +55,6 @@ class Gate(unittest.TestCase):
                     data["disableAllHooks"] = True
                 if mode == "interval":
                     data["statusLine"].pop("refreshInterval")
-                if mode == "shell":
-                    data["env"]["CLAUDE_CODE_GIT_BASH_PATH"] = "bash.exe"
                 path.write_text(json.dumps(data), encoding="utf-8")
                 with self.assertRaises(ValueError, msg=mode):
                     app.loaded(path, self.tag, self.expected)
@@ -77,10 +88,10 @@ class Gate(unittest.TestCase):
                 patch.object(app, "_open") as op,
                 patch.object(app.json, "load", return_value=info),
             ):
-                app.launch(123, ("foo", "bar", "baz"))
+                app.launch(123, ("bar", "baz"))
                 op.assert_not_called()
 
-    def test_wrong_parent_never_opens_claude(self):
+    def test_wrong_hook_never_opens_claude(self):
         info = dict(
             hook_event_name="SessionStart",
             session_id="12345678-1234-1234-1234-123456789abc",
@@ -94,10 +105,12 @@ class Gate(unittest.TestCase):
             patch.object(app, "_open", return_value=30) as op,
             patch.object(app, "_close") as close,
             patch.object(app, "_parent", side_effect=[456, 789]),
+            patch.object(app, "_image", return_value=str(BASH)),
+            patch.object(app, "_arguments", return_value=[str(BASH), "-c", "wrong"]),
             patch.object(app.subprocess, "Popen") as run,
         ):
             with self.assertRaisesRegex(ValueError, "ancestry"):
-                app.launch(123, ("foo", "bar", "baz"))
+                app.launch(123, ("bar", "baz"))
             op.assert_called_once_with(0x1400, False, 456)
             close.assert_called_once_with(30)
             run.assert_not_called()
@@ -154,7 +167,7 @@ class Gate(unittest.TestCase):
 
     def test_unavailable_pipe_still_releases_the_registered_shell(self):
         app_scope = app.StatusScope(
-            self.data["env"]["CLAUDE_CODE_GIT_BASH_PATH"], self.cmd, "taskkill.exe"
+            str(BASH), self.cmd, "taskkill.exe"
         )
         app_scope.service = Mock(side_effect=OSError("fixture"))
         emit = Mock()

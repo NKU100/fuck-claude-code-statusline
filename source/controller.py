@@ -134,6 +134,52 @@ def _arguments(handle):
         _free(values)
 
 
+_member = _bind("IsProcessInJob", W.BOOL, W.HANDLE, W.HANDLE, C.POINTER(W.BOOL))
+
+
+def in_job(process, job):
+    result = W.BOOL()
+    return bool(_member(process, job, C.byref(result)) and result.value)
+
+
+def wrapper_path(bash):
+    p = Path(bash)
+    if p.parts[-3:] == ("usr", "bin", "bash.exe"):
+        return str(p.parents[2] / "bin/bash.exe")
+
+
+def matches(h, exe, cmd):
+    # The Git wrapper may spell argv[0] as bin/../usr/bin/bash.exe.
+    argv = _arguments(h)
+    return (_same_file(_image(h), exe) and argv[1:] == ["-c", cmd]
+            and os.path.isabs(argv[0]) and _same_file(os.path.normpath(argv[0]), exe))
+
+
+def identify_shell(shell, pid, command):
+    error = ValueError("hook ancestry")
+    native = _image(shell)
+    parent = _parent(shell)
+    if not matches(shell, native, command):
+        raise error
+    shim = wrapper_path(native)
+    if not shim:
+        raise error
+    import shutil
+    found = shutil.which("git.exe")
+    root = Path(native).parents[2]
+    if not any(_same_file(found, str(root / s / "git.exe"))
+               for s in ("cmd", "bin", "ucrt64/bin", "mingw64/bin")):
+        raise error
+    if parent != pid:
+        h = _ok(_open(0x1400, False, parent))
+        try:
+            if _parent(h) != pid or not matches(h, shim, command):
+                raise error
+        finally:
+            _close(h)
+    return native
+
+
 class _Render:
     def __init__(self, process, job):
         self.process = process
@@ -154,6 +200,8 @@ class StatusScope:
         self.pending = set()
         self.retired = deque()
         self.service = None
+        self.wrapper = wrapper_path(bash)
+        self.wrapped = set()
 
     def is_render(self, image, argv):
         return (_same_file(image, self.bash) and len(argv) == 3
@@ -212,10 +260,30 @@ class StatusScope:
         old = self.active.pop(pid, None)
         if old:
             old.close()
-        if _parent(handle) != root:
-            return
+        self.wrapped.discard(pid)
+        parent = _parent(handle)
         try:
+            if parent != root:
+                # Claude cancels the wrapper. Only its verified child can use the pipe.
+                if parent in self.wrapped:
+                    item = self.lookup(parent)
+                    if (item and item.finished is None and in_job(handle, item.job)
+                            and matches(handle, self.bash, self.command)):
+                        self.wrapped.discard(parent)
+                        emit("inner", pid=pid, target=parent)
+                        if self.service:
+                            try:
+                                self.service(pid, emit)
+                            except (OSError, RuntimeError, AttributeError):
+                                emit("standalone", pid=pid)
+                        return parent
+                return
             image = _image(handle)
+            if _same_file(image, self.wrapper) and matches(handle, self.wrapper, self.command):
+                self._register(pid, handle)
+                self.wrapped.add(pid)
+                emit("render", pid=pid, wrapped=True)
+                return pid
             if _same_file(image, self.bash):
                 args = _arguments(handle)
                 if self.is_render(image, args):
@@ -279,6 +347,7 @@ class StatusScope:
     def exited(self, pid, age=0.0):
         self.pending.discard(pid)
         item = self.active.get(pid)
+        self.wrapped.discard(pid)
         if item and item.finished is None:
             # Retaining the object briefly lets us recognize a late cancellation
             # without ever acting on a reused PID.
@@ -325,15 +394,12 @@ def loaded(path, tag, command_hash):
     if (line.get("type") != "command" or line.get("refreshInterval") != 1
             or sha(line["command"]) != command_hash or data.get("disableAllHooks")):
         raise ValueError("renderer")
-    bash = data["env"]["CLAUDE_CODE_GIT_BASH_PATH"]
-    if not os.path.isabs(bash) or Path(bash).name.lower() != "bash.exe":
-        raise ValueError("shell")
     prefix = ": ccs_start_" + tag + "; "
     selected = [h["command"] for s in data["hooks"]["SessionStart"] for h in s["hooks"]
                 if h.get("type") == "command" and h.get("command", "").startswith(prefix)]
     if len(selected) != 1:
         raise ValueError("hook")
-    return bash, line["command"], selected[0]
+    return line["command"], selected[0]
 
 
 def root_stamp(handle, pid):
@@ -423,7 +489,7 @@ def background_job(base, job, args):
 
 
 def launch(pid, cfg, guard_code=None, path=None):
-    bash, _, start = cfg
+    _, start = cfg
     payload = json.load(sys.stdin.buffer)
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if (not sid or not re.fullmatch(_UUID, sid) or payload.get("session_id") != sid
@@ -434,9 +500,7 @@ def launch(pid, cfg, guard_code=None, path=None):
     # a settings file, command line or session log is never an attach request.
     shell = _ok(_open(0x1400, False, _parent(-1)))
     try:
-        if (_parent(shell) != pid or not _same_file(_image(shell), bash)
-                or _arguments(shell)[1:] != ["-c", start]):
-            raise ValueError("hook ancestry")
+        resolved = identify_shell(shell, pid, start)
     finally:
         _close(shell)
     root = _ok(_open(0x101600, False, pid))
@@ -468,9 +532,9 @@ def launch(pid, cfg, guard_code=None, path=None):
         program = sys.orig_argv[sys.orig_argv.index("-c") + 1]
         python = [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c"]
         command = subprocess.list2cmdline(python + [
-            program, "watch", str(root), sha(start), str(birth), str(lock)])
+            program, "watch", str(root), sha(start), str(birth), str(lock), resolved])
         wait_args = python + [guard_code, str(root), str(lock), command, str(path),
-                              sha(cfg[1]), sha(start), bash]
+                              sha(cfg[0]), sha(start)]
         if len(subprocess.list2cmdline(wait_args).encode("utf-16-le")) > 62000:
             raise ValueError("guard length")
         discard = subprocess.DEVNULL
@@ -530,8 +594,14 @@ def dispatch(pid, root=None, rule=None, changed=None):
                         raise OSError("changed parent")
                     follow_children(root)
                 elif child != pid and rule:
-                    release = bool(rule.created(pid, child, event.info.create.process, emit))
-                    leave = not release
+                    # True releases a direct render. A wrapper stays attached until
+                    # its inner shell arrives and returns the wrapper PID for release.
+                    act = rule.created(pid, child, event.info.create.process, emit)
+                    if act is True:
+                        release = child
+                    elif act != child:
+                        release = act
+                        leave = True
             elif event.type == _LOAD_DLL and event.info.file:
                 _close(event.info.file)
             elif event.type == _EXCEPTION:
@@ -552,7 +622,9 @@ def dispatch(pid, root=None, rule=None, changed=None):
         finally:
             _ok(_continue(child, event.tid, result))
         # Unrelated processes should run outside this debugger as soon as possible.
-        if (release and rule.release(child, emit)) or (leave and _detach(child)):
+        if release and rule.release(release, emit):
+            pending.discard(release)
+        if leave and _detach(child):
             pending.discard(child)
 
 
@@ -574,13 +646,13 @@ def prime():
 def watch(pid, cfg, current, renderer):
     root = int(sys.argv[2])
     birth, lock = map(int, sys.argv[4:6])
-    if sha(cfg[2]) != sys.argv[3]:
+    if sha(cfg[1]) != sys.argv[3]:
         return
     claim(pid, birth, lock)
     check_pinned(root, pid, birth)
     emit("worker", pid=pid, controller=os.getpid(), guard=os.getppid())
     code = str(Path(os.environ["SystemRoot"]) / "System32/taskkill.exe")
-    rule = StatusScope(cfg[0], cfg[1], code)
+    rule = StatusScope(sys.argv[6], cfg[0], code)
     ns = {"__name__": "statusline"}
     exec(compile(renderer, "<statusLine>", "exec"), ns)
     def changed():
@@ -632,12 +704,12 @@ def entry(tag, command_hash, guard_code=None, renderer=None):
         cfg = current()
         if len(sys.argv) == 1:
             launch(pid, cfg, guard_code, base / "settings.json")
-        elif len(sys.argv) == 6 and sys.argv[1] == "watch":
+        elif len(sys.argv) == 7 and sys.argv[1] == "watch":
             watch(pid, cfg, current, renderer)
     except Exception as exc:
         emit("error", kind=type(exc).__name__, error=getattr(exc, "winerror", None),
              reason=str(exc) if type(exc) == ValueError and len(str(exc)) < 30 else "")
-        if len(sys.argv) == 6 and sys.argv[1] == "watch" and not isinstance(exc, ValueError):
+        if len(sys.argv) == 7 and sys.argv[1] == "watch" and not isinstance(exc, ValueError):
             raise SystemExit(1)
     finally:
         if _diag:

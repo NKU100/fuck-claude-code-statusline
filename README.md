@@ -24,7 +24,7 @@ During a stall, a new refresh can arrive before the previous one finishes. On Wi
 2. `statusLine` still runs once per refresh. Git Bash normally uses builtins to send JSON to the renderer over a local named pipe. If the connection is unavailable, it can run Python directly.
 3. When Claude cancels a registered render, the controller can stop its private Windows Job Object and complete the matching `taskkill.exe` request before the helper walks the process tree. Other commands keep their usual cleanup behavior.
 
-Claude still creates the helper. Debug events have a cost, and rendering can still stall. The guard adds no refresh throttling or deliberate frame skipping. In one [isolated test](docs/validation.md), it handled **40 of 40** cancellations while ready. Seven more during startup and recovery used native cleanup.
+Claude still creates the helper. Debug events have a cost, and rendering can still stall. The guard adds no refresh throttling or deliberate frame skipping. In [six isolated Windows tests](docs/validation.md), it handled **97 of 97** cancellations while ready. Three more during startup used native cleanup.
 
 ## Requirements
 
@@ -35,21 +35,13 @@ Claude still creates the helper. Debug events have a cost, and rendering can sti
 
 Only the Python standard library is required. Review the [source](source/) and [debugger boundaries](docs/internals.md) before installing. Another debugger, local policy or a change in Claude’s process model can prevent attachment. Standalone rendering can still show a working line. Check for `ready` followed by `served` in the optional [diagnostic logs](docs/internals.md#checking-a-new-session).
 
-On Windows, check the existing `env.CLAUDE_CODE_GIT_BASH_PATH` in your user settings. Use the absolute path to your actual Git Bash binary. Keep the rest of your configuration intact.
+On Windows you can omit `env.CLAUDE_CODE_GIT_BASH_PATH`. The guard verifies the Bash process that actually ran the hook, its parent chain and the full command. It accepts direct launches and the Git for Windows wrapper. The hook must find a matching installation of Git through its own PATH. Unrecognized layouts keep native cancellation.
 
-```json
-{
-  "env": {
-    "CLAUDE_CODE_GIT_BASH_PATH": "C:/Program Files/Git/usr/bin/bash.exe"
-  }
-}
-```
-
-If you sync settings across devices, keep both commands together and verify local dependencies and paths on each machine. This project performs no sync. Keep full settings and backups private as they can contain credentials.
+Sync both commands together and install the dependencies on each device. The installer preserves existing environment settings. If you previously pinned Bash, Claude itself may still use that path, so review any machine-specific override before syncing. Keep full settings and backups private as they can contain credentials.
 
 ## Install
 
-Run these commands from the checkout or extracted archive. On macOS substitute `python3` for `python`. For a custom Git installation, set the terminal environment variable `CLAUDE_CODE_GIT_BASH_PATH` to Git’s `usr/bin/bash.exe` before the offline checks.
+Run these commands from the checkout or extracted archive. On macOS substitute `python3` for `python`.
 
 **Check the package and preview the target.** The tests use synthetic processes and temporary profiles. The preview prints the path without writing it.
 
@@ -58,7 +50,7 @@ python -I -S -B -X utf8 checks/run_checks.py
 python -I -S -B -X utf8 update_settings.py
 ```
 
-By default the installer reads `~/.claude/settings.json`. An absolute `CLAUDE_CONFIG_DIR` selects a different directory. An explicit `--file "<path to settings.json>"` takes precedence. Use the same target for preview, installation and rollback. The file must already exist as a regular, unlinked UTF-8 JSON file.
+By default the installer reads `~/.claude/settings.json`. An absolute `CLAUDE_CONFIG_DIR` selects a different directory. An explicit `--file "<path to settings.json>"` takes precedence. Use the same target for preview, installation and rollback. The file must already exist as a regular, unlinked UTF-8 JSON file. On Windows use the full long path. The installer rejects short 8.3 aliases.
 
 **Apply after reviewing the path.** Finish sessions that rely on an older guard first. Changing shared settings can cause the old guard to detach. Start a fresh Claude session after applying.
 

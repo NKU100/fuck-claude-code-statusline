@@ -110,7 +110,6 @@ class Package(unittest.TestCase):
                                     path,
                                     build.sha(status),
                                     build.sha(cmd),
-                                    data["env"]["CLAUDE_CODE_GIT_BASH_PATH"],
                                 )
                             )
                         p = render(hook, b"{}", True)
@@ -244,10 +243,9 @@ class Supervision(unittest.TestCase):
         obj = build.make(original())
         cmd = obj["statusLine"]["command"]
         hook = obj["hooks"]["SessionStart"][-1]["hooks"][0]["command"]
-        bash = obj["env"]["CLAUDE_CODE_GIT_BASH_PATH"]
         with tempfile.TemporaryDirectory(dir=HERE) as d:
             p = Path(d) / "settings.json"
-            a = (p, build.sha(cmd), build.sha(hook), bash)
+            a = (p, build.sha(cmd), build.sha(hook))
             self.assertFalse(mod.enabled(*a))
             p.write_bytes(b"{")
             self.assertFalse(mod.enabled(*a))
@@ -263,7 +261,7 @@ class Supervision(unittest.TestCase):
             ):
                 v = json.loads(json.dumps(obj))
                 if key == "shell":
-                    v["env"]["CLAUDE_CODE_GIT_BASH_PATH"] += "2"
+                    v["env"]["CLAUDE_CODE_GIT_BASH_PATH"] = "Z:/AnotherPC/usr/bin/bash.exe"
                 if key == "removed":
                     v["hooks"]["SessionStart"].pop()
                 if key == "status":
@@ -277,7 +275,7 @@ class Supervision(unittest.TestCase):
                 if key == "unrelated":
                     v["theme"] = "dark"
                 p.write_text(json.dumps(v), encoding="utf8")
-                self.assertEqual(mod.enabled(*a), key in ("ok", "unrelated"), key)
+                self.assertEqual(mod.enabled(*a), key in ("ok", "shell", "unrelated"), key)
 
 
 if __name__ == "__main__":

@@ -20,13 +20,15 @@ The startup shell and bootstrap exit after launching the watchdog. The renderer 
 
 [bootstrap.py](../source/bootstrap.py) checks the platform, CLI entry point and settings pair. [controller.py](../source/controller.py) checks the event, session ID, actual parent chain, exact Bash command, Claude executable name and process creation time. A new attachment requires a live, undebugged CLI no more than 120 seconds old. There is no scan for open windows.
 
+On Windows the startup hook verifies the actual shell image and the exact command line. It accepts a direct launch of Git’s `usr/bin/bash.exe` or a `bin/bash.exe` wrapper from the same installation. The wrapper and inner process must both have the expected parent and command. The hook resolves `git.exe` on its own PATH, allowing `cmd`, `bin`, `mingw64/bin` and `ucrt64/bin` under that same installation root. It passes the observed shell path to the worker and its replacements. A missing or mismatched Git installation prevents attachment.
+
 For a background CLI, the job directory, parent executable and `--bg-pty-host` arguments must agree. A prewarmed eligible CLI may therefore have its own controller. An existing binding can follow a new session ID on the same process. A `clear` event can only update an existing binding. An arbitrary SDK or editor call does not qualify just by presenting a session ID.
 
 The controller attaches to the CLI itself and temporarily receives child debug events. It requests detachment from unrelated children after classification. This adds work even when nothing is cancelled. The implementation depends on native Windows process APIs and the CLI’s launch conventions. A competing debugger, an unsupported Windows build, local restrictions or changed command arguments can prevent protection. Use this only where debugging the CLI is permitted.
 
 ### One refresh
 
-1. The controller registers a direct child only when its executable matches the configured Git Bash and its arguments are exactly `-c` plus the installed status command. Each registered render gets a separate Windows Job Object.
+1. The controller recognizes a direct Bash launch or the Git wrapper using the observed installation path and exact status command. It registers the direct child of Claude as the cancellation target and assigns it a private Windows Job Object. In a wrapped launch, only the first matching inner Bash with the right parent, command and job membership can open the render pipe. A CLI can switch between the two shapes during its lifetime.
 2. [request.sh](../source/request.sh) reads the native Windows PID from MSYS and opens a local named pipe for this render. [service.py](../source/service.py) checks the client PID and full session ID before returning the line from [renderer.py](../source/renderer.py). A working connection uses only Bash builtins on the client.
 3. If the initial connection fails, the shell can run the same renderer locally. Once it has consumed stdin, it cannot replay a failed request. A timeout, invalid input or cancellation can leave a refresh without output.
 
@@ -40,7 +42,7 @@ For a match, the controller terminates the render’s private job and ends the m
 
 The controller sets detach-on-exit behavior before attaching to Claude. [watchdog.py](../source/watchdog.py) holds the original process handle and waits for either the CLI or controller to exit. A replacement must still point to the original process and matching settings. Unexpected controller exit permits up to three retries, immediately, after one second and after five seconds. A run of at least 60 seconds resets the failure count.
 
-The watchdog does not detect a hung controller or restart itself. A deliberate controller exit (code 73) ends supervision. The controller rechecks its configuration roughly once a second. Replacing either command, removing the hook, changing the Bash path or changing the refresh interval can end protection. There is no live debugger upgrade. Open a new CLI after changing versions.
+The watchdog does not detect a hung controller or restart itself. A deliberate controller exit (code 73) ends supervision. The controller rechecks its configuration roughly once a second. Replacing either command, removing the hook, disabling hooks or changing the refresh interval can end protection. There is no live debugger upgrade. Changing an environment override alone does not retire the guard. Open a new CLI after changing versions or switching Git installations.
 
 ## Checking a new session
 
@@ -51,6 +53,7 @@ Diagnostics are off by default. To observe a new test launch, set `CLAUDE_STATUS
 | `started` | The hook launched a watchdog. The debugger may still be starting. |
 | `ready` | The controller received the initial breakpoint for its CLI. |
 | `render` / `served` | A matching Bash child was registered / the resident renderer sent a reply. |
+| `inner` | A verified inner Bash was paired with its registered wrapper. |
 | `cancel_status` | The controller handled one matched cancellation. |
 | `native` / `fallback` | A helper did not match or an operation failed. |
 | `rebound` | The same process accepted an updated session binding. |
@@ -66,8 +69,8 @@ The builder compresses the renderer and pipe service first. A zlib sync flush ma
 
 | Shipped command | UTF-8 bytes after parsing JSON | Project budget |
 | --- | ---: | ---: |
-| `statusLine.command` | 6,953 | 7,800 |
-| Managed `SessionStart` command | 6,952 | 7,800 |
+| `statusLine.command` | 7,248 | 7,800 |
+| Managed `SessionStart` command | 7,244 | 7,800 |
 
 The status command holds enough data for a standalone render. The startup command holds the remainder and the SHA-256 of the finished status command. It loads the matching prefix from the same user settings, checks the compressed body, and then runs the controller. Even a whitespace edit in the status command can break the pairing. The digests detect mismatches and corruption. They cannot authenticate someone who can replace both code and digests.
 

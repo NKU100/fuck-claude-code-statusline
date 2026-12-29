@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,28 @@ class Update(unittest.TestCase):
         self.contents = (json.dumps(original(), ensure_ascii=False, indent=2) + "\n").encode()
         self.target.write_bytes(self.contents)
         self.part = mod.fragment()
+
+    def test_without_env_installs_and_restores_without_adding_any_path(self):
+        self.target.write_bytes(b'{}')
+        backup = self.u.apply(self.target, self.part)
+        self.assertEqual(json.loads(self.target.read_bytes()), self.part)
+        self.assertFalse(self.u.preview(self.target, self.part))
+        self.u.restore(self.target, self.part, backup)
+        self.assertEqual(self.target.read_bytes(), b'{}')
+
+    def test_foreign_path_setting_is_preserved_without_being_required(self):
+        previous = {"env": {"CLAUDE_CODE_GIT_BASH_PATH": "Z:/AnotherPC/usr/bin/bash.exe"}}
+        result = self.u.merge(previous, self.part)
+        self.assertEqual(result["env"], previous["env"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows settings validation")
+    def test_malformed_env_is_rejected_before_write(self):
+        raw = b'{"env":[]}'
+        self.target.write_bytes(raw)
+        with self.assertRaises(ValueError):
+            self.u.apply(self.target, self.part)
+        self.assertEqual(self.target.read_bytes(), raw)
+        self.assertEqual([self.target], list(self.target.parent.iterdir()))
 
     def test_preview_is_read_only(self):
         self.assertTrue(self.u.preview(self.target, self.part))

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-FRAGMENT_SHA256 = "c980f92e1937700085f1c3d96c8188956ea0ab297e34be622b8e36b7ffb2a2ba"
+FRAGMENT_SHA256 = "9bb5a9804f48893bdb8ee6ea256a781525958cec5cb0fb2e4967536204183e10"
 MARKER = re.compile(r"^: ccs_start_[a-f0-9]{20}; ")
 
 
@@ -65,11 +65,8 @@ def starters(obj):
 def merge(obj, part):
     if obj.get("disableAllHooks") or not isinstance(obj.get("statusLine", {}), dict):
         fail("已禁用钩子，或 statusLine 字段无效。")
-    if os.name == "nt":
-        env = obj.get("env", {})
-        bash = env.get("CLAUDE_CODE_GIT_BASH_PATH") if isinstance(env, dict) else None
-        if not isinstance(bash, str) or not Path(bash).is_absolute() or Path(bash).name.lower() != "bash.exe" or not Path(bash).is_file():
-            fail("请先检查 env.CLAUDE_CODE_GIT_BASH_PATH。")
+    if os.name == "nt" and not isinstance(obj.get("env", {}), dict):
+        fail("env 字段无效。")
     out = copy.deepcopy(obj)
     other = [x for x in starters(out) if not managed(x)]
     out.setdefault("hooks", {})["SessionStart"] = other + starters(part)

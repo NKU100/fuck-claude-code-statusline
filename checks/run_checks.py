@@ -15,6 +15,7 @@ import update_settings
 
 PORTABLE = ("test_distribution", "test_stream", "test_package", "test_update")
 WINDOWS = (
+    "test_auto",
     "test_guard",
     "test_scope",
     "test_identity",

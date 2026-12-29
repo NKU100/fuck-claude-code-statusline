@@ -8,7 +8,7 @@ import time
 PLANNED_EXIT = 73
 
 
-def enabled(path, render_hash, hook_hash, bash):
+def enabled(path, render_hash, hook_hash):
     # No imports or disk reads in the steady-state wait.
     import hashlib
     import json
@@ -23,7 +23,6 @@ def enabled(path, render_hash, hook_hash, bash):
         hooks = [item for group in data["hooks"]["SessionStart"] for item in group["hooks"]
                  if item.get("type") == "command" and same(item.get("command"), hook_hash)]
         return (not data.get("disableAllHooks") and len(hooks) == 1
-                and data["env"]["CLAUDE_CODE_GIT_BASH_PATH"] == bash
                 and status.get("type") == "command" and status.get("refreshInterval") == 1
                 and same(status.get("command"), render_hash))
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
@@ -55,7 +54,7 @@ def supervise(root, launch, allowed, retry_ms=(0, 1000, 5000), stable_seconds=60
 
 
 def main():
-    _, root_text, lock_text, command, path, render_hash, hook_hash, bash = sys.argv
+    _, root_text, lock_text, command, path, render_hash, hook_hash = sys.argv
     root, lock = int(root_text), int(lock_text)
     # Forward only the two inherited objects. A surviving controller keeps
     # the session claim even if this waiter unexpectedly exits.
@@ -69,7 +68,7 @@ def main():
         return process
 
     def still_enabled():
-        return enabled(path, render_hash, hook_hash, bash)
+        return enabled(path, render_hash, hook_hash)
 
     try:
         os.set_handle_inheritable(root, True)
