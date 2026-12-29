@@ -1,0 +1,76 @@
+# How it works
+
+[English](../README.md) · [中文说明](../README.zh-CN.md) · [Validation](validation.md)
+
+## Process lifetime
+
+The settings contain two executable shell commands. The Windows structure below shows ownership and communication. Each eligible CLI has its own pair of long-lived Python processes.
+
+```text
+claude.exe
+  ├─ SessionStart → Git Bash → Python bootstrap → watchdog → controller + renderer
+  │                                                        ↑
+  └─ statusLine   → Git Bash ── local named pipe ────────────┘
+                         └──── standalone Python if the connection is unavailable
+```
+
+The startup shell and bootstrap exit after launching the watchdog. The renderer is a function inside the controller. It needs no separate resident process. On the POSIX branch, the startup hook exits and `python3` renders from stdin.
+
+### Who can start the guard?
+
+[bootstrap.py](../source/bootstrap.py) checks the platform, CLI entry point and settings pair. [controller.py](../source/controller.py) checks the event, session ID, actual parent chain, exact Bash command, Claude executable name and process creation time. A new attachment requires a live, undebugged CLI no more than 120 seconds old. There is no scan for open windows.
+
+For a background CLI, the job directory, parent executable and `--bg-pty-host` arguments must agree. A prewarmed eligible CLI may therefore have its own controller. An existing binding can follow a new session ID on the same process. A `clear` event can only update an existing binding. An arbitrary SDK or editor call does not qualify just by presenting a session ID.
+
+The controller attaches to the CLI itself and temporarily receives child debug events. It requests detachment from unrelated children after classification. This adds work even when nothing is cancelled. The implementation depends on native Windows process APIs and the CLI’s launch conventions. A competing debugger, an unsupported Windows build, local restrictions or changed command arguments can prevent protection. Use this only where debugging the CLI is permitted.
+
+### One refresh
+
+1. The controller registers a direct child only when its executable matches the configured Git Bash and its arguments are exactly `-c` plus the installed status command. Each registered render gets a separate Windows Job Object.
+2. [request.sh](../source/request.sh) reads the native Windows PID from MSYS and opens a local named pipe for this render. [service.py](../source/service.py) checks the client PID and full session ID before returning the line from [renderer.py](../source/renderer.py). A working connection uses only Bash builtins on the client.
+3. If the initial connection fails, the shell can run the same renderer locally. Once it has consumed stdin, it cannot replay a failed request. A timeout, invalid input or cancellation can leave a refresh without output.
+
+### One cancellation
+
+The controller recognizes a direct child running the system `taskkill.exe` with the exact arguments `/PID <decimal PID> /T /F`. It requires an existing registration and compares Windows process handles to avoid confusing a reused PID with the original process. A bounded set of recently finished renders is retained for late requests, up to 16 entries for at most four seconds after exit.
+
+For a match, the controller terminates the render’s private job and ends the matching helper with success after Windows accepts the job cancellation. The helper process is still created. An unregistered target, another tool or a different argument list keeps native handling. No system executable is replaced. A private job has no kill-on-close flag.
+
+### Recovery and changes
+
+The controller sets detach-on-exit behavior before attaching to Claude. [watchdog.py](../source/watchdog.py) holds the original process handle and waits for either the CLI or controller to exit. A replacement must still point to the original process and matching settings. Unexpected controller exit permits up to three retries, immediately, after one second and after five seconds. A run of at least 60 seconds resets the failure count.
+
+The watchdog does not detect a hung controller or restart itself. A deliberate controller exit (code 73) ends supervision. The controller rechecks its configuration roughly once a second. Replacing either command, removing the hook, changing the Bash path or changing the refresh interval can end protection. There is no live debugger upgrade. Open a new CLI after changing versions.
+
+## Checking a new session
+
+Diagnostics are off by default. To observe a new test launch, set `CLAUDE_STATUSLINE_DIAGNOSTICS=1` in a disposable shell before starting Claude. The bootstrap and controller write separate `cc-status-*.jsonl` files in the user temporary directory. Close the disposable shell after testing. These files persist and can include timestamps and process identifiers. Keep them private.
+
+| Event | Interpretation |
+| --- | --- |
+| `started` | The hook launched a watchdog. The debugger may still be starting. |
+| `ready` | The controller received the initial breakpoint for its CLI. |
+| `render` / `served` | A matching Bash child was registered / the resident renderer sent a reply. |
+| `cancel_status` | The controller handled one matched cancellation. |
+| `native` / `fallback` | A helper did not match or an operation failed. |
+| `rebound` | The same process accepted an updated session binding. |
+| `rollback` | The controller detected a settings change and is leaving. |
+
+The absence of `cancel_status` during normal work is expected if no renders were cancelled. To distinguish a healthy service from standalone Python, look for `ready` followed by recurring `served` events.
+
+## Build and verification
+
+[assemble_config.py](../source/assemble_config.py) strips Python comments and leading docstrings with the AST. It removes indentation, blank lines and full-line comments from the Bash template. Keep that template free of here-documents and multiline quoted literals.
+
+The builder compresses the renderer and pipe service first. A zlib sync flush marks the end of the standalone part. The controller and embedded watchdog follow in the same stream. A separately compressed bootstrap is appended in binary. One Base85 encoding covers the combined bytes. The builder splits on a five-character boundary so the two commands can decode their own sections independently.
+
+| Shipped command | UTF-8 bytes after parsing JSON | Project budget |
+| --- | ---: | ---: |
+| `statusLine.command` | 6,953 | 7,800 |
+| Managed `SessionStart` command | 6,952 | 7,800 |
+
+The status command holds enough data for a standalone render. The startup command holds the remainder and the SHA-256 of the finished status command. It loads the matching prefix from the same user settings, checks the compressed body, and then runs the controller. Even a whitespace edit in the status command can break the pairing. The digests detect mismatches and corruption. They cannot authenticate someone who can replace both code and digests.
+
+- [checks/run_checks.py](../checks/run_checks.py) verifies the exact list of source, builder, installer and fragment checksums. [test_stream.py](../checks/test_stream.py) decodes both parts independently and compares the embedded Python syntax trees with the readable source. Other tests run synthetic shells and temporary processes. The suite does not start Claude.
+- [build.py](../build.py) defaults to `--check`. It reconstructs the files without writing them. Exact bytes depend on AST formatting and compression. The checked-in fragment was built with 64-bit CPython 3.15.3 and zlib `1.3.1.zlib-ng` on Windows.
+- `build.py --write` regenerates the paired fragment, the digest in [update_settings.py](../update_settings.py) and [SHA256SUMS.txt](../SHA256SUMS.txt). Run the offline checks again and review the changes before installing. Neither build mode reads or installs a user profile.
