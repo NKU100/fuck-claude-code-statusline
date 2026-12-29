@@ -1,6 +1,6 @@
 # fuck-claude-code-statusline
 
-[English](README.md) · [验证记录](docs/validation.md) · [源码与打包方式](docs/internals.md)
+[English](README.md) · [验证记录](docs/validation.md) · [源码与打包方式](docs/internals.md) · [MITNC-1.0](#许可证)
 
 在 Windows 上保留 Claude Code 的 **1 秒状态栏刷新**，减少系统卡顿时反复取消旧渲染进程带来的 CPU 开销。只想复用下面的样式，可以单独使用 [renderer.py](source/renderer.py)。
 
@@ -99,3 +99,9 @@ python -I -S -B -X utf8 checks/run_checks.py
 ```
 
 `--write` 只更新仓库内的片段、安装脚本中的摘要和 `SHA256SUMS.txt`。`--check` 只读，要求逐字节可复现。不同 Python 或 zlib 版本可能产生不同压缩结果。普通使用者直接运行离线检查即可。详情见[构建与校验](docs/internals.md#build-and-verification)。
+
+## 许可证
+
+本项目采用源码可用许可证 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。第 2 条将 Anthropic 等主体排除在授权范围外。根据第 2(c) 条，独立用户仍可在 Claude Code 中使用这套状态栏处理自己的事务，前提是用途与 Anthropic 无关。
+
+`settings.fragment.json` 中的两条命令包含运行时代码。分发仓库、单独分享配置片段或这两条命令时，请一并附上 `LICENSE`，以保留第 1 条要求的声明和限制。

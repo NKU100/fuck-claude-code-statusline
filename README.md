@@ -1,6 +1,6 @@
 # fuck-claude-code-statusline
 
-[中文说明](README.zh-CN.md) · [How it works](docs/internals.md) · [Windows test results](docs/validation.md)
+[中文说明](README.zh-CN.md) · [How it works](docs/internals.md) · [Windows test results](docs/validation.md) · [MITNC-1.0](#license)
 
 Keep Claude Code’s **one-second status line** while reducing the CPU cost of cancelling old renders during Windows stalls. If you only want the display below, you can run [renderer.py](source/renderer.py) on its own.
 
@@ -101,3 +101,9 @@ python -I -S -B -X utf8 checks/run_checks.py
 ```
 
 `--write` updates the fragment, installer digest and `SHA256SUMS.txt` inside the checkout. `--check` is read-only and compares exact bytes, which can vary with Python and zlib. For a downloaded copy, start with the offline checks. See [build and verification](docs/internals.md#build-and-verification) for details.
+
+## License
+
+This project uses the source-available [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2(c) allows independent users to run this status line in Claude Code for their own purposes unrelated to Anthropic. This grants no rights to Anthropic or the other parties excluded under Section 2.
+
+The two commands in `settings.fragment.json` contain the runtime code. When sharing the repository, the fragment or the commands, include `LICENSE` to preserve the notices and restrictions required by Section 1.
