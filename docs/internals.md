@@ -82,9 +82,15 @@ Our devices sync `settings.json`. They can have different installation paths and
 
 The two entry points solve a lifetime problem. Claude can cancel any individual `statusLine` invocation, so `SessionStart` verifies the CLI and starts supervision outside the render’s process tree. The guard stays alive when a render ends. Each `statusLine` invocation can still render independently on macOS or when the Windows pipe is unavailable.
 
-The split payload solves a separate size problem. The builder sets a project budget of **7,800 UTF-8 bytes per command**. For the [tested build](validation.md#controlled-tests-with-automatic-git-bash-discovery), the compressed payload alone is 10,345 bytes. Encoding those same bytes produces 12,932 ASCII characters with Base85 or 13,796 with Base64. Base85 leaves 864 more characters for the two commands combined. The comparison excludes shell and Python wrappers.
-
 An external-file implementation could keep the same per-render jobs and cancellation checks. It would need to load and verify the files on each machine. This build’s [bootstrap](../source/bootstrap.py) expects a matching payload inside the status command, so replacing it with a path to [renderer.py](../source/renderer.py) gives you the display alone. The installer ships the complete guard only as a pair of embedded commands.
+
+### Why 7,800 bytes per command?
+
+We chose **7,800 UTF-8 bytes per command** to leave a 386-byte margin below the 8,186-byte boundary we [measured in Git Bash](validation.md#git-bash-command-length). On that installation, both Bash entry points received only the first 8,186 bytes of longer ASCII scripts passed to `bash -c`. Bash could skip the final command and still exit successfully. Other versions and launch paths may behave differently.
+
+The [builder](../source/assemble_config.py) enforces this project budget (`MAX_BYTES`) separately for `statusLine` and `SessionStart`. It counts the entire command after JSON decoding, including the shell and Python wrappers. Both shipped commands use only ASCII, so each character takes one UTF-8 byte.
+
+This budget explains why the payload spans two fields. For the [tested build](validation.md#controlled-tests-with-automatic-git-bash-discovery), the compressed payload alone is 10,345 bytes. Encoding those same bytes produces 12,932 ASCII characters with Base85 or 13,796 with Base64. Base85 leaves 864 more characters for the two commands combined. The comparison excludes shell and Python wrappers.
 
 ## Build and verification
 
@@ -92,10 +98,10 @@ An external-file implementation could keep the same per-render jobs and cancella
 
 The builder compresses the renderer and pipe service first. A zlib sync flush marks the end of the standalone part. The controller and embedded watchdog follow in the same stream. A separately compressed bootstrap is appended in binary. One Base85 encoding covers the combined bytes. The builder splits on a five-character boundary so the two commands can decode their own sections independently.
 
-| Shipped command | UTF-8 bytes after parsing JSON | Project budget |
-| --- | ---: | ---: |
-| `statusLine.command` | 7,248 | 7,800 |
-| Managed `SessionStart` command | 7,244 | 7,800 |
+| Shipped command | UTF-8 bytes after parsing JSON | Budget (bytes) | Unused budget (bytes) |
+| --- | ---: | ---: | ---: |
+| `statusLine.command` | 7,248 | 7,800 | 552 |
+| Managed `SessionStart` command | 7,244 | 7,800 | 556 |
 
 The status command holds enough data for a standalone render. The startup command holds the remainder and the SHA-256 of the finished status command. It loads the matching prefix from the same user settings, checks the compressed body, and then runs the controller. Even a whitespace edit in the status command can break the pairing. The digests detect mismatches and corruption. They cannot authenticate someone who can replace both code and digests.
 

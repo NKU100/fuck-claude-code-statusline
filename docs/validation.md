@@ -50,6 +50,48 @@ Median CPU cycles per `taskkill.exe` process were 4,995,310 for the 97 handled r
 
 The test machine used a standard Git for Windows layout. Alternative installation roots were checked with synthetic process records. The POSIX shell branch ran under Git sh on Windows. Native macOS behavior remains unverified.
 
+## Git Bash command length
+
+We tested the [command size budget](internals.md#why-7800-bytes-per-command) on Windows 11 (build 26100) with Git for Windows `2.56.1.windows.2`, GNU Bash `5.3.20(1)-release` and 64-bit CPython 3.15.3. Python passed each ASCII script as a single `-c` argument to both `usr/bin/bash.exe` and the `bin/bash.exe` wrapper. This probe runs without Claude Code.
+
+For the length test, each script printed `${#BASH_EXECUTION_STRING}`, the number of characters Bash received. A trailing comment padded the script to the requested size. Both entry points produced the same results.
+
+| Script sent (ASCII bytes) | Length reported by Bash | Exit code |
+| ---: | ---: | ---: |
+| 7,800 | 7,800 | 0 |
+| 8,000 | 8,000 | 0 |
+| 8,185 | 8,185 | 0 |
+| 8,186 | 8,186 | 0 |
+| 8,187 | 8,186 | 0 |
+| 8,192 | 8,186 | 0 |
+| 8,300 | 8,186 | 0 |
+| 12,000 | 8,186 | 0 |
+
+**Exit code 0 alone can hide truncation.** We appended `echo end` on a new line after the comment. The 7,843-byte script printed `7843` and `end`. The 8,343-byte script printed only `8186` and still exited with code 0. When truncation removed the closing quote of an 8,316-byte assignment script, Bash reported an unexpected end of file and exited with code 2.
+
+To check another installation, adjust `git_root` and run this Python snippet on Windows. Each row shows the entry point, bytes sent, exit code, stdout lines and stderr. Check the reported length and the final `end` marker before raising the budget.
+
+```python
+from pathlib import Path
+import subprocess
+
+git_root = Path(r"C:\Program Files\Git")
+prefix = 'echo "${#BASH_EXECUTION_STRING}"\n#'
+sizes = (7800, 8000, 8185, 8186, 8187, 8192, 8300, 12000)
+scripts = [prefix + "x" * (size - len(prefix)) for size in sizes]
+for padding in (7800, 8300):
+    scripts.append(prefix + "x" * padding + "\necho end")
+    scripts.append("v='" + "x" * padding + "'; echo ${#v}")
+
+for entry in ("usr/bin/bash.exe", "bin/bash.exe"):
+    for script in scripts:
+        result = subprocess.run(
+            [git_root / entry, "-c", script], capture_output=True, text=True
+        )
+        print(entry, len(script), result.returncode,
+              result.stdout.splitlines(), result.stderr.strip())
+```
+
 ## Recheck a checkout
 
 From the repository root, run the offline suite. It uses synthetic input, short-lived test processes and temporary settings files. The Windows-specific checks are skipped on other platforms.
