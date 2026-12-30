@@ -1,7 +1,6 @@
 """Rebuild or check the files shipped with this checkout. Never load a user profile."""
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +12,7 @@ SOURCES = (
     "source/assemble_config.py",
     "source/bootstrap.py",
     "source/controller.py",
+    "source/launch_checks.py",
     "source/renderer.py",
     "source/request.sh",
     "source/service.py",
@@ -43,8 +43,11 @@ def verify_distribution():
 def generated_files():
     sys.path.insert(0, str(ROOT / "source"))
     import assemble_config
+    import launch_checks
 
-    data = (json.dumps(assemble_config.fragment(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    part = assemble_config.fragment()
+    data = assemble_config.fragment_bytes(part)
+    launch_checks.check_launches(part)
     updater, count = re.subn(
         rb'(?m)^FRAGMENT_SHA256 = "[0-9a-f]{64}"$',
         f'FRAGMENT_SHA256 = "{sha256(data)}"'.encode("ascii"),

@@ -10,7 +10,7 @@ import uuid
 from unittest.mock import patch
 
 import assemble_config as build
-from test_package import BASH, text
+from test_package import BASH, shell_args, text
 
 
 @unittest.skipUnless(os.name == "nt", "Windows transport")
@@ -33,9 +33,8 @@ class Transport(unittest.TestCase):
         self.assertFalse(set(threading.enumerate()) - self.original)
 
     def run_shell(self, who=True, payload=None):
-        script = "read -r _go; " + self.command
         p = subprocess.Popen(
-            [str(BASH), "-c", script],
+            shell_args(str(BASH), self.command, "read -r _go; "),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

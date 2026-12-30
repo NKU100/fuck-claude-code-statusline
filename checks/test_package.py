@@ -3,26 +3,15 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+from launch_checks import git_bash_path
+
+
 HERE = Path(__file__).resolve().parent
-
-
-def git_bash_path():
-    git = shutil.which("git.exe")
-    if git:
-        exe = Path(git)
-        for root in exe.parents[:3]:
-            shell = root / "usr/bin/bash.exe"
-            if shell.is_file():
-                return shell
-    return Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe"
-
-
 BASH = git_bash_path()
 
 
@@ -66,13 +55,20 @@ def text(val):
     return re.sub(r"\x1b\[[0-9;]*m", "", val.decode("utf-8")).strip()
 
 
-def render(cmd, payload, windows):
+def shell_args(shell, cmd, setup=""):
+    # Keep test-only setup out of the argument whose length Git Bash limits.
+    if setup:
+        return [shell, "-c", setup + 'eval "$1"', "test", cmd]
+    return [shell, "-c", cmd]
+
+
+def render(cmd, payload, windows, setup=""):
     if os.name == "nt" and not BASH.is_file():
         raise unittest.SkipTest("Git Bash unavailable")
     shell = str(BASH) if os.name == "nt" else "/bin/bash"
     env = {**os.environ, "OS": ("Windows_NT" if windows else "Darwin")}
     return subprocess.run(
-        [shell, "-c", cmd],
+        shell_args(shell, cmd, setup),
         input=payload,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -184,7 +180,7 @@ class Package(unittest.TestCase):
         alias = 'python3() { python "$@"; }; ' if os.name == "nt" else ""
         shell = str(BASH.with_name("sh.exe")) if os.name == "nt" else "/bin/sh"
         p = subprocess.run(
-            [shell, "-c", alias + cmd],
+            shell_args(shell, cmd, alias),
             input=b'{"effort":"low","model":{"display_name":"Portable"}}',
             capture_output=True,
             timeout=5,
@@ -201,9 +197,9 @@ class Package(unittest.TestCase):
         fallback = 'py() { printf "%s %s %s" "$1" "$2" "$MSYS2_ARG_CONV_EXCL"; }; '
         for command in status, hook:
             with self.subTest(entry=command.split(";", 1)[0]):
-                p = render(setup + fallback + command, b"{}", True)
+                p = render(command, b"{}", True, setup + fallback)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"-3 -I *", b""))
-                p = render(setup + command, b"{}", True)
+                p = render(command, b"{}", True, setup)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_untrusted_hook_call_cannot_attach(self):
@@ -223,9 +219,9 @@ class Package(unittest.TestCase):
             fragment["statusLine"]["command"],
             fragment["hooks"]["SessionStart"][0]["hooks"][0]["command"],
         ]:
-            self.assertLess(
-                len(subprocess.list2cmdline([str(BASH), "-c", c]).encode("utf-16-le")) // 2, 32000
-            )
+            if os.name == "nt":
+                line = subprocess.list2cmdline([str(BASH), "-c", c])
+                self.assertLessEqual(len(line.encode("utf-16-le")) // 2, 32_766)
             p = subprocess.run(
                 [str(BASH) if os.name == "nt" else "/bin/bash", "-n", "-c", c],
                 capture_output=True,

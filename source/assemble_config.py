@@ -7,11 +7,11 @@ import json
 from pathlib import Path
 import re
 import shlex
-import subprocess
+import sys
 import zlib
 
 ROOT = Path(__file__).resolve().parent
-MAX_BYTES = 7800
+WARN_BYTES = 8_000
 MARK = re.compile(r"^: ccs_start_[0-9a-f]{20}; ")
 FLAGS = ' -I -S -B -X utf8 -c '
 WINDOWS = '[ "$OS" = Windows_NT ]'
@@ -63,11 +63,7 @@ def command(prefix, source, windows_only=False):
     else:
         shell = 'if ' + WINDOWS + ';then\n' + REQUEST + '\n' + WINDOWS_PYTHON + 'else set -- python3;fi;'
     # SessionStart verifies its direct Bash parent. Keep the shell alive until Python exits.
-    value = prefix + shell + '"$@"' + FLAGS + shlex.quote(source)
-    length = len(subprocess.list2cmdline(["bash.exe", "-c", value]).encode("utf-16-le")) // 2
-    if length > 31000 or len(value.encode("utf-8")) > MAX_BYTES:
-        raise ValueError("Generated command exceeds the Git Bash launch budget")
-    return value
+    return prefix + shell + '"$@"' + FLAGS + shlex.quote(source)
 
 
 def _compress(renderer, worker):
@@ -81,12 +77,9 @@ def _compress(renderer, worker):
 def _split(total, body_size, render_size, render_overhead, hook_overhead):
     # Base85 groups span four bytes / five characters. A split inside a group
     # would couple the two decoders and could corrupt the final renderer byte.
-    required = (render_size + 3) // 4 * 5
-    maximum = min(MAX_BYTES - render_overhead, body_size // 4 * 5)
-    minimum = max(required, total + hook_overhead - MAX_BYTES)
-    low, high = (minimum + 4) // 5, maximum // 5
+    low, high = (render_size + 3) // 4, body_size // 4
     if low > high:
-        raise ValueError("The two commands cannot fit the complete payload")
+        raise ValueError("No aligned split can keep the renderer and bootstrap separate")
     balanced = (total + hook_overhead - render_overhead + 5) // 10
     return min(high, max(low, balanced)) * 5
 
@@ -129,14 +122,39 @@ def fragment(renderer=None):
 
     # An empty payload measures the exact shell and quoting overhead. Using the
     # full body size bounds the decimal width of the final binary cut offset.
-    pos = _split(len(text), len(body), render_size, len(status_command("")),
-                 len(start_command("", len(body), "0" * 64)))
+    pos = _split(len(text), len(body), render_size, len(status_command("").encode("utf-8")),
+                 len(start_command("", len(body), "0" * 64).encode("utf-8")))
     render = status_command(text[:pos])
     hook = start_command(text[pos:], len(body) - pos // 5 * 4, sha(render))
     item = dict(matcher="^(startup|resume|fork|clear)$",
                 hooks=[dict(type="command", command=hook, timeout=8)])
     return dict(statusLine=dict(type="command", command=render, refreshInterval=1),
                 hooks=dict(SessionStart=[item]))
+
+
+def command_items(part):
+    return (
+        ("statusLine.command", part["statusLine"]["command"]),
+        ("SessionStart", part["hooks"]["SessionStart"][0]["hooks"][0]["command"]),
+    )
+
+
+def warn_command_sizes(part):
+    for name, command in command_items(part):
+        size = len(command.encode("utf-8"))
+        if size >= WARN_BYTES:
+            print(
+                f"Warning: {name} is {size} UTF-8 bytes (warning threshold {WARN_BYTES}). "
+                "Git Bash may truncate it. Run checks/test_bash_length.py on the target Windows system.",
+                file=sys.stderr,
+            )
+
+
+def fragment_bytes(part=None):
+    if part is None:
+        part = fragment()
+    warn_command_sizes(part)
+    return (json.dumps(part, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def is_managed(item):
@@ -156,5 +174,4 @@ def make(initial, renderer=None):
 
 
 if __name__ == "__main__":
-    import sys
-    sys.stdout.buffer.write((json.dumps(fragment(), ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    sys.stdout.buffer.write(fragment_bytes())

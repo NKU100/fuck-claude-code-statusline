@@ -13,9 +13,10 @@ sys.path[:0] = [str(HERE), str(ROOT / "source"), str(ROOT)]
 import build
 import update_settings
 
-PORTABLE = ("test_distribution", "test_stream", "test_package", "test_update")
+PORTABLE = ("test_distribution", "test_launch_checks", "test_stream", "test_package", "test_update")
 WINDOWS = (
     "test_auto",
+    "test_bash_length",
     "test_guard",
     "test_scope",
     "test_identity",
@@ -23,12 +24,16 @@ WINDOWS = (
     "test_pipe",
     "test_session",
     "test_switch",
+    "test_windows_length",
 )
 
 
 def main():
     build.verify_distribution()
-    update_settings.load_fragment(ROOT / build.FRAGMENT, update_settings.FRAGMENT_SHA256)
+    fragment = update_settings.load_fragment(ROOT / build.FRAGMENT, update_settings.FRAGMENT_SHA256)
+    import assemble_config
+
+    assemble_config.warn_command_sizes(fragment)
     print("Verified the distribution and installer checksums.", flush=True)
     names = PORTABLE
     if os.name == "nt":

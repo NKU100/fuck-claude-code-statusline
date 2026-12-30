@@ -28,11 +28,9 @@ def guard(case):
 
 
 class Package(unittest.TestCase):
-    def test_command_bounds_and_original_shell_fast_path(self):
+    def test_original_shell_fast_path(self):
         part = build.fragment()
         status = part["statusLine"]["command"]
-        hook = part["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertLessEqual(max(len(x.encode()) for x in [status, hook]), 7800)
         self.assertIn(build.REQUEST, status)
         self.assertLess(status.index(build.REQUEST), status.index("command -v python"))
         self.assertEqual(part["statusLine"]["refreshInterval"], 1)

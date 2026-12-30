@@ -488,6 +488,14 @@ def background_job(base, job, args):
             and args[2].endswith("-pty-" + job.name))
 
 
+def watchdog_command(args):
+    line = subprocess.list2cmdline(args)
+    # CreateProcessW allows 32,767 UTF-16 code units including the terminating NUL.
+    if len(line.encode("utf-16-le")) // 2 > 32_766:
+        raise ValueError("guard length")
+    return line
+
+
 def launch(pid, cfg, guard_code=None, path=None):
     _, start = cfg
     payload = json.load(sys.stdin.buffer)
@@ -535,10 +543,8 @@ def launch(pid, cfg, guard_code=None, path=None):
             program, "watch", str(root), sha(start), str(birth), str(lock), resolved])
         wait_args = python + [guard_code, str(root), str(lock), command, str(path),
                               sha(cfg[0]), sha(start)]
-        if len(subprocess.list2cmdline(wait_args).encode("utf-16-le")) > 62000:
-            raise ValueError("guard length")
         discard = subprocess.DEVNULL
-        p = subprocess.Popen(wait_args,
+        p = subprocess.Popen(watchdog_command(wait_args),
                              stdin=discard, stdout=discard, stderr=discard, close_fds=True,
                              startupinfo=info, creationflags=0x08000200)
         emit("started", pid=pid, guard=p.pid)

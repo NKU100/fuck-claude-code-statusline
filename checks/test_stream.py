@@ -2,6 +2,7 @@
 
 import ast
 import base64
+from contextlib import redirect_stderr
 import hashlib
 import io
 import json
@@ -59,7 +60,6 @@ class Stream(unittest.TestCase):
         status, hook = commands(part)
         self.assertEqual(part["statusLine"]["refreshInterval"], 1)
         self.assertTrue(status.isascii() and hook.isascii())
-        self.assertLessEqual(max(len(status), len(hook)), 7800)
         tag = status.split(";")[0].split("_")[-1]
         self.assertTrue(hook.startswith(": ccs_start_" + tag + "; "))
         a, b = python_entry(status), python_entry(hook)
@@ -136,8 +136,10 @@ class Stream(unittest.TestCase):
             check=True,
             timeout=15,
         )
-        self.assertEqual(result.stderr, b"")
-        self.assertEqual(json.loads(result.stdout), builder.fragment())
+        part = json.loads(result.stdout)
+        self.assertEqual(part, builder.fragment())
+        if all(len(cmd.encode("utf-8")) < 8000 for cmd in commands(part)):
+            self.assertEqual(result.stderr, b"")
 
     def test_one_encode_call_for_the_entire_binary_stream(self):
         with patch.object(base64, "b85encode", wraps=base64.b85encode) as encode:
@@ -202,23 +204,43 @@ s = """line 1
                 self.assertEqual(prefix + base64.b85decode(text[pos:]), data)
                 self.assertLessEqual(abs(20 + pos - (25 + len(text) - pos)), 5)
 
-    def test_prefix_must_hold_the_renderer_even_when_the_total_fits(self):
+    def test_large_renderer_stays_in_the_status_prefix(self):
+        # The renderer alone needs 1,551 whole Base85 groups.
+        self.assertEqual(builder._split(10000, 7000, 6201, 50, 50), 7755)
+
+    def test_split_rejects_a_group_that_would_enter_the_bootstrap(self):
         with self.assertRaises(ValueError):
-            builder._split(10000, 7000, 6201, 50, 50)
+            builder._split(10000, 6203, 6201, 50, 50)
 
     def test_request_literals_survive_compaction(self):
         self.assertEqual(
             builder.compact_request('\n    # omit\n  echo "# literal"\n\n'), 'echo "# literal"'
         )
 
-    def test_payload_too_large_for_either_command_is_rejected(self):
-        import random
+    def test_warning_counts_utf8_bytes_and_does_not_reject_long_commands(self):
+        part = builder.fragment()
+        part["hooks"]["SessionStart"][0]["hooks"][0]["command"] = "true"
+        for size in (7801, 7999, 8000, 8001, 8186, 8187, 12000):
+            with self.subTest(size=size):
+                part["statusLine"]["command"] = ": 中" + "x" * (size - 5)
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    builder.warn_command_sizes(part)
+                if size < 8000:
+                    self.assertEqual(stderr.getvalue(), "")
+                else:
+                    self.assertIn("statusLine.command", stderr.getvalue())
+                    self.assertIn(str(size), stderr.getvalue())
+                    self.assertIn("Git Bash", stderr.getvalue())
 
-        generator = random.Random(128)
-        with self.assertRaises(ValueError):
-            builder.fragment(
-                renderer="value = " + repr(bytes(generator.getrandbits(8) for _ in range(18000)))
-            )
+    def test_builder_does_not_enforce_a_guessed_windows_command_line(self):
+        # This shell comment grows when quoted for Windows. The builder has no target path.
+        prefix = "#" + '"' * 16_384 + "\n"
+        for windows_only in (False, True):
+            with self.subTest(windows_only=windows_only):
+                cmd = builder.command(prefix, "pass", windows_only=windows_only)
+                self.assertTrue(cmd.startswith(prefix))
+                self.assertEqual(python_entry(cmd), "pass")
 
 
 if __name__ == "__main__":
