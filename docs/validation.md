@@ -52,9 +52,9 @@ The test machine used a standard Git for Windows layout. Alternative installatio
 
 ## Git Bash command length
 
-We tested the [command size budget](internals.md#why-7800-bytes-per-command) on Windows 11 (build 26100) with Git for Windows `2.56.1.windows.2`, GNU Bash `5.3.20(1)-release` and 64-bit CPython 3.15.3. Python passed each ASCII script as a single `-c` argument to both `usr/bin/bash.exe` and the `bin/bash.exe` wrapper. This probe runs without Claude Code.
+We measured [the Git Bash cutoff](internals.md#command-size-warnings) on Windows 11 (build 26100) with Git for Windows `2.56.1.windows.2`, MSYS2 runtime `3.6.12-1`, GNU Bash `5.3.20(1)-release` and 64-bit CPython 3.15.3. Python passed each ASCII script as a single `-c` argument to both `usr/bin/bash.exe` and the `bin/bash.exe` wrapper. This probe runs without Claude Code.
 
-For the length test, each script printed `${#BASH_EXECUTION_STRING}`, the number of characters Bash received. A trailing comment padded the script to the requested size. Both entry points produced the same results.
+In the original length test, each script printed `${#BASH_EXECUTION_STRING}`, the number of characters Bash received. A trailing comment padded the script to the requested size. Both entry points produced the same results.
 
 | Script sent (ASCII bytes) | Length reported by Bash | Exit code |
 | ---: | ---: | ---: |
@@ -69,28 +69,75 @@ For the length test, each script printed `${#BASH_EXECUTION_STRING}`, the number
 
 **Exit code 0 alone can hide truncation.** We appended `echo end` on a new line after the comment. The 7,843-byte script printed `7843` and `end`. The 8,343-byte script printed only `8186` and still exited with code 0. When truncation removed the closing quote of an 8,316-byte assignment script, Bash reported an unexpected end of file and exited with code 2.
 
-To check another installation, adjust `git_root` and run this Python snippet on Windows. Each row shows the entry point, bytes sent, exit code, stdout lines and stderr. Check the reported length and the final `end` marker before raising the budget.
+In a separate control we changed only the child process’s `LC_ALL`. Both entry points returned 8,186 ASCII characters under `C.UTF-8`, 8,188 under `zh_CN.GB18030`, 8,190 under `zh_CN.GBK` and 8,191 under `C` for a 12,000-character script. These match the [locale-dependent calculation](internals.md#command-size-warnings).
 
-```python
-from pathlib import Path
-import subprocess
+### Source history
 
-git_root = Path(r"C:\Program Files\Git")
-prefix = 'echo "${#BASH_EXECUTION_STRING}"\n#'
-sizes = (7800, 8000, 8185, 8186, 8187, 8192, 8300, 12000)
-scripts = [prefix + "x" * (size - len(prefix)) for size in sizes]
-for padding in (7800, 8300):
-    scripts.append(prefix + "x" * padding + "\necho end")
-    scripts.append("v='" + "x" * padding + "'; echo ${#v}")
+The upstream [2009 source](https://github.com/git-for-windows/msys2-runtime/blob/66a83f3eac1c9c8ad575c117b7c49995dc549d26/winsup/cygwin/glob.cc#L102-L103) used 16,384 slots. Cygwin [removed that local definition](https://github.com/git-for-windows/msys2-runtime/commit/d7bcd2a16f4dfad45357c57bc6334db51652215e) in February 2012 and [set it to 8,192](https://github.com/git-for-windows/msys2-runtime/commit/1d928241e113b4e0b8ea939ad6656aa01e71c829) on March 7, 2012.
 
-for entry in ("usr/bin/bash.exe", "bin/bash.exe"):
-    for script in scripts:
-        result = subprocess.run(
-            [git_root / entry, "-c", script], capture_output=True, text=True
-        )
-        print(entry, len(script), result.returncode,
-              result.stdout.splitlines(), result.stderr.strip())
+We checked the 63 runtime revisions recorded in [Git for Windows package history](https://github.com/git-for-windows/MSYS2-packages/commits/main/msys2-runtime/msys2-runtime.commit) from February 21, 2023 through December 16, 2026. All 63 used 8,192 slots, the same [loop condition](https://github.com/git-for-windows/msys2-runtime/blob/facc99ac78f7a8c106872f77841302a2a2d45a11/winsup/cygwin/glob.cc#L241-L275) and a [UTF-8 value of 6](https://github.com/git-for-windows/msys2-runtime/blob/facc99ac78f7a8c106872f77841302a2a2d45a11/newlib/libc/locale/locale.c#L625-L632). This was a source review. The measurements above cover the installed binaries on the test machine.
+
+### Check your installation
+
+Run the [boundary tests](../checks/test_bash_length.py) from the repository root on Windows. They also run in the full offline suite.
+
+```console
+python -I -S -B -X utf8 checks/test_bash_length.py
 ```
+
+The standalone run reports results for Git’s direct Bash and its wrapper. To check a custom build, append `--bash "C:\path\to\bash.exe"`. Test the executable with the MSYS2 runtime you intend to use. The argument parser lives in `msys-2.0.dll`, so rebuilding Bash alone may leave the cutoff unchanged.
+
+The tests use `C.UTF-8` without inherited Bash startup scripts or MSYS options. They compare the complete `-c` script with `BASH_EXECUTION_STRING` at 7,999, 8,000, 8,001, 8,185, 8,186, 8,187, 8,192 and 12,000 ASCII bytes. Both entry points on the test machine preserved 8,186 bytes and truncated the larger samples at that length. A build that preserves longer arguments passes too.
+
+A separate test passes each command from `settings.fragment.json` as a quoted positional argument and checks every byte returned by Bash. This exercises argument parsing without executing either embedded command. If the test reports truncation, shorten the commands or verify a different runtime before installing. A successful build alone cannot confirm that Git Bash received the entire script.
+
+### Build-time checks
+
+Both `build.py --write` and `build.py --check` probe the **newly generated** commands on the Windows build host. On 2026-12-30, with the Git installation described above, both modes reported the following for the [current test fragment](#windows-command-line-boundary).
+
+```text
+Git Bash usr/bin/bash.exe on this build host received 8186 of 12000 ASCII probe bytes. 2/2 commands intact.
+Git Bash bin/bash.exe on this build host received 8186 of 12000 ASCII probe bytes. 2/2 commands intact.
+```
+
+The first count describes a padded sample. The second counts the actual commands that matched byte for byte. Both the 7,258-byte status command and the 7,257-byte startup command survived. Local results and warnings stay out of the distributed JSON and checksums.
+
+The [distribution tests](../checks/test_distribution.py) also exercised both modes in disposable checkouts on the same machine.
+
+| Input | Observation | Result for both modes |
+| --- | --- | --- |
+| Custom renderer producing 9,669- and 9,672-byte commands | Both Bash entry points returned 8,186 bytes for each command | Warnings, exit 0 |
+| Git Bash unavailable | Local argument handling marked unverified | Warning, exit 0 |
+| Compressible 24,000-character addition to the watchdog | Both scripts arrived intact, but the estimated watchdog launch exceeded 32,766 units | Warning, exit 0 |
+| Status command alone occupying 43,156 UTF-16 units | Exceeded the Windows limit before adding any launcher arguments | Exit 1, fragment, updater and manifest unchanged |
+
+The [probe tests](../checks/test_launch_checks.py) cover separate read-back when the combined probe would overflow, timeouts, unexpected output and inert command arguments. The [full offline suite](#recheck-a-checkout) also exercises the actual Windows launch boundary. Run it on each target Windows machine before installing a build that produced a warning. If the target reports truncation, shorten the commands or verify a different Git installation.
+
+## Windows command line boundary
+
+On 2026-12-30 we tested the [`CreateProcessW` limit](internals.md#windows-command-line-limit) on Windows 11 build 26100 with 64-bit CPython 3.15.3 and Git for Windows `2.56.1.windows.2` under `C:\Program Files\Git`. Each number below counts UTF-16 code units in the **complete outer command line**, including quoting and excluding the terminating NUL.
+
+| Executable | Last intact | First failure | Observed failure |
+| --- | ---: | ---: | --- |
+| Native `python.exe` | 32,766 | 32,767 | Windows error 206 before process creation |
+| Direct `usr\bin\bash.exe` | 32,766 | 32,767 | Windows error 206 before process creation |
+| Wrapper `bin\bash.exe` | 32,755 | 32,756 | Wrapper started, reported `error launching git` and exited with code 1 |
+
+The [boundary tests](../checks/test_windows_length.py) pad the final argument and compare every byte returned by the child. The Python probe includes a space, a double quote, a non-BMP character and a trailing backslash. The watchdog's command builder accepted 32,765 and 32,766 units and rejected 32,767. We also sent the oversized arguments directly to Windows to verify the error independently.
+
+At exactly 32,766 units, the packaged watchdog code also launched a test worker using a nested command line. The worker wrote the full argument to a temporary file and exited with the planned shutdown code. Adding one unit to the nested argument caused the outer launch check to reject it.
+
+Both Bash probes keep `-c` short and put the padding in an unquoted ASCII argument so the [MSYS2 script cutoff](#git-bash-command-length) cannot hide the Windows boundary. Git for Windows [installs a compatibility wrapper](https://github.com/git-for-windows/MINGW-packages/blob/1263be20973d5739ce5bb8846dc5b0f57a772f85/mingw-w64-git/PKGBUILD#L578-L583) at `bin\bash.exe`. The wrapper [expands the executable directory](https://github.com/git-for-windows/MINGW-packages/blob/1263be20973d5739ce5bb8846dc5b0f57a772f85/mingw-w64-git/git-wrapper.c#L495-L512) in its [command template](https://github.com/git-for-windows/MINGW-packages/blob/1263be20973d5739ce5bb8846dc5b0f57a772f85/mingw-w64-git/compat-bash.rc#L3) and [starts Bash with the rewritten command line](https://github.com/git-for-windows/MINGW-packages/blob/1263be20973d5739ce5bb8846dc5b0f57a772f85/mingw-w64-git/git-wrapper.c#L876-L905).
+
+In this installation both paths were quoted. Replacing `bin\bash.exe` with `bin\..\usr\bin\bash.exe` added 11 units, so 32,755 became 32,766 in the second launch. The difference can vary with path quoting and wrapper implementation.
+
+Run the same probe from the repository root on Windows. It uses only short-lived Python and Git Bash children and also runs in the offline suite.
+
+```console
+python -I -S -B -X utf8 checks/test_windows_length.py -v
+```
+
+The accompanying offline checks used fragment SHA-256 `81d17722d4188e3ebeee293077a074f2476438bd7e00cee106bf9c4e819abe6f`. With the direct Bash path above, the serialized `bash.exe -c` invocations measured 7,339 units for `statusLine` and 7,312 for `SessionStart`. The [multi-window measurements](#controlled-tests-with-automatic-git-bash-discovery) used the earlier fragment identified there.
 
 ## Recheck a checkout
 

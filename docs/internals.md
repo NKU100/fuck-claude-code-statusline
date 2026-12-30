@@ -84,13 +84,33 @@ The two entry points solve a lifetime problem. Claude can cancel any individual 
 
 An external-file implementation could keep the same per-render jobs and cancellation checks. It would need to load and verify the files on each machine. This build’s [bootstrap](../source/bootstrap.py) expects a matching payload inside the status command, so replacing it with a path to [renderer.py](../source/renderer.py) gives you the display alone. The installer ships the complete guard only as a pair of embedded commands.
 
-### Why 7,800 bytes per command?
+### Command size warnings
 
-We chose **7,800 UTF-8 bytes per command** to leave a 386-byte margin below the 8,186-byte boundary we [measured in Git Bash](validation.md#git-bash-command-length). On that installation, both Bash entry points received only the first 8,186 bytes of longer ASCII scripts passed to `bash -c`. Bash could skip the final command and still exit successfully. Other versions and launch paths may behave differently.
+The [assembler](../source/assemble_config.py) warns on stderr for each command that reaches **8,000 UTF-8 bytes**. It counts the command after JSON decoding, including the shell and Python wrappers. We chose 8,000 as an early warning, 186 bytes below the [largest ASCII script that arrived intact](validation.md#git-bash-command-length) on our test machine. The split still balances the two commands. A custom runtime may accept larger scripts.
 
-The [builder](../source/assemble_config.py) enforces this project budget (`MAX_BYTES`) separately for `statusLine` and `SessionStart`. It counts the entire command after JSON decoding, including the shell and Python wrappers. Both shipped commands use only ASCII, so each character takes one UTF-8 byte.
+Both `build.py --write` and `build.py --check` run [launch checks](../source/launch_checks.py) on the freshly generated pair before replacing or comparing files. On Windows the builder finds Git via `git.exe` on PATH, falling back to the standard installation under `ProgramFiles`. It checks `usr/bin/bash.exe` and `bin/bash.exe` separately. A missing executable or a failed probe leaves that entry point unverified. Other platforms skip the Git Bash probe with a warning.
 
-This budget explains why the payload spans two fields. For the [tested build](validation.md#controlled-tests-with-automatic-git-bash-discovery), the compressed payload alone is 10,345 bytes. Encoding those same bytes produces 12,932 ASCII characters with Base85 or 13,796 with Base64. Base85 leaves 864 more characters for the two commands combined. The comparison excludes shell and Python wrappers.
+Each entry point normally needs one launch. Only a fixed `printf` script runs. A trailing comment pads it to 12,000 ASCII bytes. The script returns `BASH_EXECUTION_STRING` and the two generated commands as NUL-separated fields. The commands travel as positional arguments and are never evaluated. The probe uses `C.UTF-8` and excludes inherited shell startup scripts, MSYS options and Claude session variables.
+
+The sample shows how many bytes arrived for that input. A full 12,000-byte result establishes only a lower bound. The builder compares each actual command byte for byte and warns on truncation or other changes. If the combined probe would exceed the Windows launch limit, it sends the sample and the two commands separately. Each launch has a three-second timeout. A failed or oversized individual probe leaves that command unverified and allows the remaining checks to continue. See the [build results](validation.md#build-time-checks).
+
+The tested `msys-2.0.dll` identifies its source as `d25c02bd`. The cutoff arises during argument processing, before Bash executes the script.
+
+1. When a native Windows process starts Bash, [MSYS2 reconstructs the arguments](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/dcrt0.cc#L912-L923). With globbing enabled, [quotes alone can send a script through `globify`](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/dcrt0.cc#L207-L223), even without a wildcard.
+2. [`glob.cc` defines `MAXPATHLEN` as 8,192](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/glob.cc#L101-L102). Its [conversion loop](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/glob.cc#L241-L275) sets the end pointer to index 8,191 and writes another character only while at least `MB_CUR_MAX` slots separate the pointers. The loop then terminates the string, even if input remains.
+3. [`MB_CUR_MAX` follows the locale](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/newlib/libc/include/stdlib.h#L65-L67). This [UTF-8 implementation sets it to 6](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/newlib/libc/locale/locale.c#L625-L632). The last writable index is `8191 − 6 = 8185`, giving **8,186 characters** counting from zero. The buffer counts decoded characters. The byte count matches here because the commands use ASCII.
+
+The [split payload](#build-and-verification) keeps each command shorter. For the [build used in the Windows boundary tests](validation.md#windows-command-line-boundary), the compressed payload alone is 10,364 bytes. Encoding those same bytes produces 12,955 ASCII characters with Base85 or 13,820 with Base64. Base85 saves 865 characters across both commands. This comparison excludes the wrappers.
+
+### Windows command line limit
+
+Windows checks the **whole command line** before a process starts. Microsoft specifies a limit of 32,767 UTF-16 code units for the `lpCommandLine` parameter of [`CreateProcessW`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw), including the terminating NUL. That leaves **32,766 units** for the executable name as passed, argument separators, quotes, escapes and arguments. A character outside the Basic Multilingual Plane uses two units. The [Git Bash warning](#command-size-warnings) counts UTF-8 bytes in one script and addresses a separate risk after launch.
+
+The build has one hard length check on every platform. If a decoded command alone exceeds 32,766 UTF-16 units, the paired release cannot launch that script on Windows. Both build modes fail before any output file changes. Passing this check leaves the executable path, flags and quoting to account for.
+
+The builder warns when a complete launch **estimate** exceeds the limit. The Windows Bash estimates use the local paths, Python's argument quoting and the [wrapper's path expansion](validation.md#windows-command-line-boundary). The watchdog estimate includes the uncompressed watchdog source, the nested controller command, sample handles and creation time, and a settings path derived from the environment. It reads no user settings. Paths and handle values can differ at runtime, so estimates never block a build.
+
+At startup the [controller](../source/controller.py) knows the exact watchdog arguments, including the Python path, embedded code, handles, nested controller command, settings path and hashes. It uses [Python's Windows quoting rules](https://docs.python.org/3/library/subprocess.html#converting-an-argument-sequence-to-a-string-on-windows) once, checks `len(line.encode("utf-16-le")) // 2` and passes that same string to `Popen`. The encoded string excludes the terminating NUL. Above 32,766 units, the hook skips the launch and records `guard length` if diagnostics are enabled. Standalone rendering remains available.
 
 ## Build and verification
 
@@ -98,10 +118,10 @@ This budget explains why the payload spans two fields. For the [tested build](va
 
 The builder compresses the renderer and pipe service first. A zlib sync flush marks the end of the standalone part. The controller and embedded watchdog follow in the same stream. A separately compressed bootstrap is appended in binary. One Base85 encoding covers the combined bytes. The builder splits on a five-character boundary so the two commands can decode their own sections independently.
 
-| Shipped command | UTF-8 bytes after parsing JSON | Budget (bytes) | Unused budget (bytes) |
+| Shipped command | UTF-8 bytes after parsing JSON | Bytes to warning | Bytes to observed boundary |
 | --- | ---: | ---: | ---: |
-| `statusLine.command` | 7,248 | 7,800 | 552 |
-| Managed `SessionStart` command | 7,244 | 7,800 | 556 |
+| `statusLine.command` | 7,258 | 742 | 928 |
+| Managed `SessionStart` command | 7,257 | 743 | 929 |
 
 The status command holds enough data for a standalone render. The startup command holds the remainder and the SHA-256 of the finished status command. It loads the matching prefix from the same user settings, checks the compressed body, and then runs the controller. Even a whitespace edit in the status command can break the pairing. The digests detect mismatches and corruption. They cannot authenticate someone who can replace both code and digests.
 

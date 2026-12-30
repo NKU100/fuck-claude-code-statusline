@@ -46,7 +46,7 @@ The [trade-off](docs/internals.md#why-observe-the-cli) is that the resident proc
 
 Our machines sync only Claude Code’s user settings. A command that points to a local script would sync the path and leave the script behind. Embedding the runtime lets us move the paired `SessionStart` and `statusLine` commands together. Each machine still needs its own dependencies.
 
-**The same cancellation design could run from external files** if you distribute them separately. This repository currently ships the full guard only in the embedded format. To stay within the [project’s 7,800-byte budget per command](docs/internals.md#why-embed-the-runtime), the builder compresses the code, encodes it with Base85 and splits it across both fields. That makes the generated commands hard to review. Read or edit the [source files](source/), then [rebuild](#build-from-source) and update both commands together.
+**The same cancellation design could run from external files** if you distribute them separately. This repository currently ships the full guard only in the embedded format. To keep each command short, the builder compresses the code, encodes it with Base85 and splits it across both fields. Read or edit the [source files](source/), then [rebuild](#build-from-source) and update both commands together.
 
 ## Requirements
 
@@ -101,6 +101,10 @@ python -I -S -B -X utf8 checks/run_checks.py
 ```
 
 `--write` updates the fragment, installer digest and `SHA256SUMS.txt` inside the checkout. `--check` is read-only and compares exact bytes, which can vary with Python and zlib. For a downloaded copy, start with the offline checks. See [build and verification](docs/internals.md#build-and-verification) for details.
+
+Both build modes [warn at 8,000 UTF-8 bytes](docs/internals.md#command-size-warnings) per command. On Windows they also pass the two new commands through local Git Bash as data. Look for `2/2 commands intact` for each Bash entry point. The separate 12,000-byte sample may be truncated even when both commands arrive intact.
+
+Local truncation, an unavailable probe or an oversized launch estimate produces a warning. [Verify the target machine](docs/validation.md#build-time-checks) before installing, especially when syncing between machines. If a command alone exceeds the [Windows limit of 32,766 UTF-16 units](docs/internals.md#windows-command-line-limit), both modes stop before writing any files.
 
 ## License
 

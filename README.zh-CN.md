@@ -44,7 +44,7 @@ Claude 决定何时取消旧渲染、如何清理进程。渲染脚本无法控�
 
 我们在多台设备之间只同步 Claude Code 的 `settings.json`。如果配置里写的是脚本路径，换机后只有路径，没有脚本，而且各台机器的安装目录还可能不同。把运行代码放进设置后，只要本机装好依赖，配套的 `SessionStart` 和 `statusLine` 两条命令就能随设置一起迁移。
 
-**取消保护也可以用外部脚本实现。** 本仓库目前只提供内嵌版的完整保护。为了把每条命令控制在[项目设定的 7,800 字节以内](docs/internals.md#why-embed-the-runtime)，构建器把源码压缩后用 Base85 编码，再分到两个字段里。这样生成的命令很难直接阅读。审阅或修改时请看[源码](source/)，修改后[重新构建](#从源码构建)并一起更新两条命令。
+**取消保护也可以用外部脚本实现。** 本仓库目前只提供内嵌版的完整保护。为了缩短每条命令，构建器把源码压缩后用 Base85 编码，再分到两个字段里。审阅或修改时请看[源码](source/)，修改后[重新构建](#从源码构建)并一起更新两条命令。
 
 ## 使用前检查
 
@@ -99,6 +99,10 @@ python -I -S -B -X utf8 checks/run_checks.py
 ```
 
 `--write` 只更新仓库内的片段、安装脚本中的摘要和 `SHA256SUMS.txt`。`--check` 只读，要求逐字节可复现。不同 Python 或 zlib 版本可能产生不同压缩结果。普通使用者直接运行离线检查即可。详情见[构建与校验](docs/internals.md#build-and-verification)。
+
+`--write` 和 `--check` 都会在任一命令[达到 8,000 个 UTF-8 字节](docs/internals.md#command-size-warnings)时预警。在 Windows 上，构建器还会把新生成的两条命令作为数据传给本机 Git Bash，逐字节核对。每个 Bash 入口显示 `2/2 commands intact` 就表示两条命令都完整。单独用于探测的 12,000 字节样本可能会被截断。
+
+本机截断、无法探测或启动长度估算超限只会触发预警。跨设备同步时，请在安装前[用目标机器实测](docs/validation.md#build-time-checks)。如果单条命令自身已超过 [Windows 的 32,766 个 UTF-16 代码单元上限](docs/internals.md#windows-command-line-limit)，两个模式都会在写入文件前报错退出。
 
 ## 许可证
 
