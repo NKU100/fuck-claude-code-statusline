@@ -8,6 +8,8 @@ Keep Claude Code’s **one-second status line** while reducing the CPU cost of c
 [My Model · HIGH] 75K/200K(38%) | ↑110K ↓3K ⚡60K(80%) $0.50 | +35/-2 | 20m25s ⠸
 ```
 
+On Windows, the spinner after the elapsed time shows [how the line was rendered](docs/internals.md#checking-a-new-session). **Cyan** means the debugger registered this refresh and the controller verified the session and returned the line. A **dim** spinner means the command rendered it independently. On macOS the spinner stays cyan regardless of protection.
+
 Try the [sample input](examples/status.json) from PowerShell. This runs the renderer once without opening Claude or reading your settings.
 
 ```powershell
@@ -74,7 +76,7 @@ python -I -S -B -X utf8 update_settings.py
 
 By default the installer reads `~/.claude/settings.json`. An absolute `CLAUDE_CONFIG_DIR` selects a different directory. An explicit `--file "<path to settings.json>"` takes precedence. Use the same target for preview, installation and rollback. The file must already exist as a regular, unlinked UTF-8 JSON file. On Windows use the full long path. The installer rejects short 8.3 aliases.
 
-**Apply after reviewing the path.** Finish sessions that rely on an older guard first. Changing shared settings can cause the old guard to detach. Start a fresh Claude session after applying.
+**Apply after reviewing the path.** Open a fresh Claude session after the first installation or an upgrade from a version without live updates. The installer never adds a watchdog to an existing window. Older guards may detach when shared settings change.
 
 ```console
 python -I -S -B -X utf8 update_settings.py --apply
@@ -82,17 +84,25 @@ python -I -S -B -X utf8 update_settings.py --apply
 
 The installer backs up the file, sets `statusLine.type`, `command` and `refreshInterval`, and replaces this project’s `SessionStart` entry. It preserves unrelated settings and hooks. Reapplying an identical version makes no changes. Save the printed backup path.
 
+**Updating a running Windows session.** Once a session has started with this guard, use `--apply` from the new checkout or sync the two commands together into user settings. Running `build.py --write` alone leaves installed settings untouched. Compatible updates need no manual hook invocation or CLI restart.
+
+The old controller keeps handling cancellations for the new command and serving the old renderer. Once the latest new invocation exits successfully and all registered renders have finished, the same watchdog replaces the controller and renderer together. Continuous cancellations can delay the switch. The spinner may briefly dim during the handoff. Changes to the watchdog, bootstrap or pipe protocol require a fresh session. See [handoff conditions](docs/internals.md#live-package-updates) and [multi-window results](docs/validation.md#live-package-updates).
+
+Sync only code you trust. The settings contain executable code. Digests detect damage and mismatched commands but cannot identify the publisher.
+
 **To roll back**, use the same installer version and its matching backup.
 
 ```console
 python -I -S -B -X utf8 update_settings.py --restore "<absolute backup path printed by --apply>"
 ```
 
-Rollback makes another backup, preserves unrelated edits and stops if the installed status line or managed hook has conflicting edits. Open a fresh session afterwards.
+Rollback makes another backup, preserves unrelated edits and stops if the installed status line or managed hook has conflicting edits. Compatible rollbacks use the same handoff. Removing the hook ends protection. Open a fresh session when reverting to an older protocol.
 
 ## Build from source
 
 [settings.fragment.json](settings.fragment.json) contains just the paired settings. **Never overwrite your full settings file with it.** Once merged, the runtime needs no checkout. To customize the line, edit [renderer.py](source/renderer.py), rebuild and test locally.
+
+The builder [shortens internal Python names](docs/internals.md#name-compaction) in the controller and the combined renderer and pipe service. The source files stay readable. This saves [979 bytes across both commands](docs/validation.md#spinner-handoff) in this build. The watchdog and bootstrap keep their existing names so [compatible sessions can update in place](docs/validation.md#upgrading-to-shorter-names).
 
 ```console
 python -I -S -B -X utf8 build.py --write

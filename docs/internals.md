@@ -57,22 +57,48 @@ For a match, the controller terminates the render’s private job and ends the m
 
 The controller sets detach-on-exit behavior before attaching to Claude. [watchdog.py](../source/watchdog.py) holds the original process handle and waits for either the CLI or controller to exit. A replacement must still point to the original process and matching settings. Unexpected controller exit permits up to three retries, immediately, after one second and after five seconds. A run of at least 60 seconds resets the failure count.
 
-The watchdog does not detect a hung controller or restart itself. A deliberate controller exit (code 73) ends supervision. The controller rechecks its configuration roughly once a second. Replacing either command, removing the hook, disabling hooks or changing the refresh interval can end protection. There is no live debugger upgrade. Changing an environment override alone does not retire the guard. Open a new CLI after changing versions or switching Git installations.
+The watchdog treats code 73 as a deliberate stop and code 74 as a request to replace the worker. A handoff bypasses the crash retry delay and consumes no retry. Even code 0 counts as an unexpected exit unless the CLI has already ended. Before recovery the watchdog rereads the trusted settings pair. If a crash interrupted a compatible upgrade, it can start the new version directly. A missing or unverifiable pair at relaunch ends supervision. The watchdog cannot detect a hung worker or restart itself.
+
+### Live package updates
+
+A Windows session that started with this protocol can replace its **controller, renderer and pipe service together**. The original watchdog stays alive. The trigger is a change to the paired commands in user `settings.json`, applied by the installer or a settings sync. There is no download, version poll against a server, debounce or stagger. Each session follows the commands launched by its own CLI.
+
+1. **Check the pair.** The controller rereads settings roughly once a second and when it sees a different candidate command from the verified Bash or Git wrapper. The check requires one managed hook, matching tags, a one-second interval and the exact status command hash. The old watchdog's parser compares the shell prelude, fixed Python entry, compatibility value and compressed bootstrap with its own version. It verifies the SHA-256 of the reassembled compressed body. This check reads data without running the proposed shell or Python code.
+2. **Keep handling cancellations.** A file change alone cannot start a handoff. Once the CLI launches the exact new command, the old controller registers it using the same parent, image, arguments and job checks. It can serve the **old** renderer and cancel that job while the new version is pending. Switching on the file write alone would leave already-started renders unknown to the next controller.
+3. **Wait for a successful exit.** The most recently registered new invocation must exit with code 0 and every registered render must have finished. An older success, cancellation or unreadable exit code cannot trigger replacement. Continuous cancellations can postpone an update indefinitely. A zero exit establishes that the shell finished successfully. It does not prove the UI displayed a line.
+4. **Replace the worker.** After a final configuration check the old controller reports `handoff`, detaches and exits with code 74. The watchdog rechecks the pair, extracts the single Python entry from `SessionStart` and launches it in worker mode. It never reruns the shell hook. The worker revalidates the original process handle, creation time and claim before attaching. A render started during this short gap can use standalone Python and native cleanup.
+
+The session claim is bound to the watchdog code so `/clear` can refresh the session ID across a worker replacement, even after the initial 120-second admission window. The watchdog keeps its original Git Bash path. Changing an environment override alone does not move it to another installation.
+
+| Settings change | Result for a running controller |
+| --- | --- |
+| Unrelated setting or identical pair | Keep the same worker. |
+| Compatible older pair | Use the same handoff in reverse. A return to the original pair while pending can cancel the handoff. |
+| Mismatched halves, ambiguous hooks, unreadable JSON or incompatible package | Keep the existing worker. An unverified new command gets no cancellation protection. A later valid pair can still be recognized. |
+| Remove the managed hook, replace the status line with an unrelated command, disable hooks or change the interval | Stop supervision. The CLI stays open. |
+
+The compatibility value covers the compact watchdog, the Bash request and launch templates and Python flags. The bootstrap must also match byte for byte, so even a different compression toolchain can require a fresh CLI. When changing the worker contract, make sure the `abi` value changes too. A new package tag alone still permits a handoff. Open a fresh session for the first installation, an older guard, a changed watchdog or an incompatible launch or pipe protocol. The [validation notes](validation.md#live-package-updates) cover the timing and limits.
 
 ## Checking a new session
+
+On Windows the spinner after the elapsed time uses cyan (SGR 36) for a verified controller reply and dim text (SGR 2) for a standalone render. The [pipe service](../source/service.py) passes `protected=True` to the renderer only after checking the client PID and session ID. Standalone rendering ignores any `protected` field in the input. The indicator uses the same 12 frames and occupies the same column in both modes. It requires no extra process query or pipe round trip. Other platforms always use cyan.
+
+The style describes the displayed refresh. If the pipe is unavailable, the spinner dims even if the debugger is still attached. A stalled display can retain the previous line until the next successful refresh. Colors and dimming depend on the terminal theme. To check watchdog health or verify a particular cancellation, use the diagnostic events below.
 
 Diagnostics are off by default. To observe a new test launch, set `CLAUDE_STATUSLINE_DIAGNOSTICS=1` in a disposable shell before starting Claude. The bootstrap and controller write separate `cc-status-*.jsonl` files in the user temporary directory. Close the disposable shell after testing. These files persist and can include timestamps and process identifiers. Keep them private.
 
 | Event | Interpretation |
 | --- | --- |
 | `started` | The hook launched a watchdog. The debugger may still be starting. |
+| `worker` | A controller started. Its `guard` and `controller` fields identify the supervisor and worker. |
 | `ready` | The controller received the initial breakpoint for its CLI. |
 | `render` / `served` | A matching Bash child was registered / the resident renderer sent a reply. |
 | `inner` | A verified inner Bash was paired with its registered wrapper. |
 | `cancel_status` | The controller handled one matched cancellation. |
 | `native` / `fallback` | A helper did not match or an operation failed. |
 | `rebound` | The same process accepted an updated session binding. |
-| `rollback` | The controller detected a settings change and is leaving. |
+| `handoff` / `done` | The old controller requested replacement / finished cleanup. Look for another `worker` with the same `guard` and a new `controller`, then `ready` and `served`. |
+| `rollback` | The configuration withdrew protection. The controller is leaving. |
 
 The absence of `cancel_status` during normal work is expected if no renders were cancelled. To distinguish a healthy service from standalone Python, look for `ready` followed by recurring `served` events.
 
@@ -100,7 +126,7 @@ The tested `msys-2.0.dll` identifies its source as `d25c02bd`. The cutoff arises
 2. [`glob.cc` defines `MAXPATHLEN` as 8,192](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/glob.cc#L101-L102). Its [conversion loop](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/winsup/cygwin/glob.cc#L241-L275) sets the end pointer to index 8,191 and writes another character only while at least `MB_CUR_MAX` slots separate the pointers. The loop then terminates the string, even if input remains.
 3. [`MB_CUR_MAX` follows the locale](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/newlib/libc/include/stdlib.h#L65-L67). This [UTF-8 implementation sets it to 6](https://github.com/git-for-windows/msys2-runtime/blob/d25c02bd8bbfef7da4b42eab6f0834bcb9d9343e/newlib/libc/locale/locale.c#L625-L632). The last writable index is `8191 − 6 = 8185`, giving **8,186 characters** counting from zero. The buffer counts decoded characters. The byte count matches here because the commands use ASCII.
 
-The [split payload](#build-and-verification) keeps each command shorter. For the [build used in the Windows boundary tests](validation.md#windows-command-line-boundary), the compressed payload alone is 10,364 bytes. Encoding those same bytes produces 12,955 ASCII characters with Base85 or 13,820 with Base64. Base85 saves 865 characters across both commands. This comparison excludes the wrappers.
+The [split payload](#build-and-verification) keeps each command shorter. For the [original shield build](validation.md#protection-indicator), the compressed payload alone was 10,406 bytes. Encoding those same bytes produces 13,008 ASCII characters with Base85 or 13,876 with Base64. Base85 saves 868 characters across both commands. This comparison excludes the wrappers.
 
 ### Windows command line limit
 
@@ -108,9 +134,9 @@ Windows checks the **whole command line** before a process starts. Microsoft spe
 
 The build has one hard length check on every platform. If a decoded command alone exceeds 32,766 UTF-16 units, the paired release cannot launch that script on Windows. Both build modes fail before any output file changes. Passing this check leaves the executable path, flags and quoting to account for.
 
-The builder warns when a complete launch **estimate** exceeds the limit. The Windows Bash estimates use the local paths, Python's argument quoting and the [wrapper's path expansion](validation.md#windows-command-line-boundary). The watchdog estimate includes the uncompressed watchdog source, the nested controller command, sample handles and creation time, and a settings path derived from the environment. It reads no user settings. Paths and handle values can differ at runtime, so estimates never block a build.
+The builder warns when a complete launch **estimate** exceeds the limit. The Windows Bash estimates use the local paths, Python's argument quoting and the [wrapper's path expansion](validation.md#windows-command-line-boundary). The watchdog estimate includes the uncompressed watchdog source, the full hook, sample handles and creation time, hashes, the Bash path and a settings path derived from the environment. It reads no user settings. Paths and handle values can differ at runtime, so estimates never block a build.
 
-At startup the [controller](../source/controller.py) knows the exact watchdog arguments, including the Python path, embedded code, handles, nested controller command, settings path and hashes. It uses [Python's Windows quoting rules](https://docs.python.org/3/library/subprocess.html#converting-an-argument-sequence-to-a-string-on-windows) once, checks `len(line.encode("utf-16-le")) // 2` and passes that same string to `Popen`. The encoded string excludes the terminating NUL. Above 32,766 units, the hook skips the launch and records `guard length` if diagnostics are enabled. Standalone rendering remains available.
+At startup the [controller](../source/controller.py) knows the exact watchdog arguments. It uses [Python's Windows quoting rules](https://docs.python.org/3/library/subprocess.html#converting-an-argument-sequence-to-a-string-on-windows) once, checks `len(line.encode("utf-16-le")) // 2` and passes that same string to `Popen`. The encoded string excludes the terminating NUL. Above 32,766 units, the hook skips the launch and records `guard length` if diagnostics are enabled. The watchdog builds and checks the worker's actual command line on each launch, including replacements. Standalone rendering remains available.
 
 ## Build and verification
 
@@ -120,11 +146,21 @@ The builder compresses the renderer and pipe service first. A zlib sync flush ma
 
 | Shipped command | UTF-8 bytes after parsing JSON | Bytes to warning | Bytes to observed boundary |
 | --- | ---: | ---: | ---: |
-| `statusLine.command` | 7,258 | 742 | 928 |
-| Managed `SessionStart` command | 7,257 | 743 | 929 |
+| `statusLine.command` | 7,338 | 662 | 848 |
+| Managed `SessionStart` command | 7,342 | 658 | 844 |
 
-The status command holds enough data for a standalone render. The startup command holds the remainder and the SHA-256 of the finished status command. It loads the matching prefix from the same user settings, checks the compressed body, and then runs the controller. Even a whitespace edit in the status command can break the pairing. The digests detect mismatches and corruption. They cannot authenticate someone who can replace both code and digests.
+The status command holds enough data for a standalone render. The hook holds the remainder, the split offset, the status command hash (`expected`), the compressed body hash (`digest`) and the compatibility value (`abi`). Keeping the variable hashes outside the compressed loader lets that loader stay identical across compatible builds. Even a whitespace edit in the status command can break the pairing. SHA-256 detects mismatches and corruption. It cannot authenticate the publisher. Anyone able to replace both commands can also replace their hashes. Treat write access to the synced settings as permission to run code.
 
-- [checks/run_checks.py](../checks/run_checks.py) verifies the exact list of source, builder, installer and fragment checksums. [test_stream.py](../checks/test_stream.py) decodes both parts independently and compares the embedded Python syntax trees with the readable source. Other tests run synthetic shells and temporary processes. The suite does not start Claude.
+- [checks/run_checks.py](../checks/run_checks.py) verifies the exact list of source, builder, installer and fragment checksums. [test_stream.py](../checks/test_stream.py) decodes both parts independently, reverses [name compaction](#name-compaction) and compares the embedded Python syntax trees with the readable source. Other tests run synthetic shells and temporary processes. The suite does not start Claude.
 - [build.py](../build.py) defaults to `--check`. It reconstructs the files without writing them. Exact bytes depend on AST formatting and compression. The checked-in fragment was built with 64-bit CPython 3.15.3 and zlib `1.3.1.zlib-ng` on Windows.
 - `build.py --write` regenerates the paired fragment, the digest in [update_settings.py](../update_settings.py) and [SHA256SUMS.txt](../SHA256SUMS.txt). Run the offline checks again and review the changes before installing. Neither build mode reads or installs a user profile.
+
+### Name compaction
+
+[compact_names.py](../source/compact_names.py) runs at build time, before hashing and compression. It processes the controller as one module and the renderer and pipe service as another, so the service still calls the correct rendering helpers. Neither the compactor nor a symbol table ships in the commands. The watchdog, bootstrap, Bash templates and launcher flags stay outside this step. This keeps the compatibility value and compressed loader unchanged for a [live update from the previous build](validation.md#upgrading-to-shorter-names).
+
+The module map covers internal functions, variables and constants. Each top-level function or method has a separate map for parameters, local variables and nested functions. Closures share their enclosing function's map, including `nonlocal` references. The allocator orders candidates by use count, breaks ties by spelling and selects unused one- or two-letter names only when shorter. It leaves existing identifiers and Python keywords unavailable as replacements.
+
+The builder preserves `entry`, `render` and `service`, the bootstrap inputs, imports, class interfaces, explicit keyword names and externally resolved globals. Attribute accesses, string literals, Windows API names and JSON keys retain their spelling. The [tests](../checks/test_compact_names.py) check shadowing, captures, keyword calls and rendered output. The [pipe tests](../checks/test_pipe.py) exercise the shortened service on Windows.
+
+This pass targets these two modules. If you add a name looked up through a string or called from outside its module, reserve it in `KEEP` and add a test for that call. Direct namespace introspection, implicit-namespace `exec`, wildcard imports and calls with unknown keyword unpacking can disable compaction for the affected module. Recheck command sizes after changes. When debugging a traceback from a packed worker, reproduce it from the same source revision because private names can change between builds.

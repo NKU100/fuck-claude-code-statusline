@@ -8,6 +8,8 @@
 [My Model · HIGH] 75K/200K(38%) | ↑110K ↓3K ⚡60K(80%) $0.50 | +35/-2 | 20m25s ⠸
 ```
 
+Windows 上，看耗时后面的动画就能判断[这次刷新是否受保护](docs/internals.md#checking-a-new-session)。**青色**表示调试器已登记本次刷新，控制器已核验会话并返回结果。**暗显**表示本次由命令独立渲染。macOS 上的动画始终保持青色，不表示保护状态。
+
 示例显示模型和推理强度、上下文用量、累计输入和输出、当前上下文中命中缓存的占比、费用、增删行数和耗时。用仓库里的[模拟输入](examples/status.json)就能预览，无需启动 Claude。
 
 ```powershell
@@ -72,7 +74,7 @@ python -I -S -B -X utf8 update_settings.py
 
 默认读取 `~/.claude/settings.json`。如果设置了 `CLAUDE_CONFIG_DIR`，则使用该绝对目录下的 `settings.json`。也可在每次预览、安装和回滚时给 `update_settings.py` 加 `--file "完整的 settings.json 路径"`，优先级最高。文件须已存在，为未链接的普通 UTF-8 JSON 文件。Windows 下请传完整长路径，安装器会拒绝含有 8.3 短文件名的路径。
 
-**2. 确认目标路径后合并。** 请先结束需要保持旧版保护的会话。修改共享设置可能使原有保护自动退出。安装后新开一个 Claude 会话。
+**2. 确认目标路径后合并。** 首次安装或从不支持热更的版本升级后，请新开 Claude 会话。安装器不会给已打开的窗口补装 Watchdog。旧版保护可能在发现共享设置变化后自行退出。
 
 ```console
 python -I -S -B -X utf8 update_settings.py --apply
@@ -80,17 +82,25 @@ python -I -S -B -X utf8 update_settings.py --apply
 
 工具会备份原文件，更新 `statusLine` 的命令、类型和刷新间隔，并在 `SessionStart` 中去重、更新本项目的钩子。其他设置和钩子保留。同一版本重复运行不会再创建备份。请保存首次安装输出的备份路径。
 
+**以后怎样热更？** 对已经使用本版保护的 Windows 会话，运行新版安装器的 `--apply`，或把配套的两条命令一起同步到用户设置。只执行 `build.py --write` 不会更新现用设置。无需手动调用钩子，也无需重启兼容的会话。
+
+旧控制器会接管新版命令的取消，过渡期间仍用旧渲染器。等最新一次新版命令成功退出、已登记的渲染全部结束，原 Watchdog 才会换上新版控制器和渲染器。持续取消会推迟交接。切换时末尾动画可能短暂变暗。若 Watchdog、引导程序或管道协议改变，请新开会话。详见[交接条件](docs/internals.md#live-package-updates)和[多窗口实测](docs/validation.md#live-package-updates)。
+
+只同步来自可信来源的代码。设置中包含可执行程序，摘要能发现损坏和错配，无法验证发布者身份。
+
 **3. 如需撤销，用安装时同一版本的工具和对应备份。**
 
 ```console
 python -I -S -B -X utf8 update_settings.py --restore "<安装时打印的备份绝对路径>"
 ```
 
-回滚也会先备份。如果后来只改了无关设置，工具会保留它们。如果状态栏或本项目的钩子已经被修改，工具会拒绝覆盖冲突。回滚后重新打开会话。
+回滚也会先备份。如果后来只改了无关设置，工具会保留它们。如果状态栏或本项目的钩子已经被修改，工具会拒绝覆盖冲突。回到兼容版本可按相同流程热更。撤销钩子会结束保护，回到旧协议时请新开会话。
 
 ## 从源码构建
 
 [settings.fragment.json](settings.fragment.json) 只含两个配套的设置字段，**不能拿它覆盖完整的用户配置**。安装后运行时不依赖仓库路径。修改样式请编辑 [renderer.py](source/renderer.py)，再在仓库内重新打包和测试。
+
+构建器只在打包时[缩短内部 Python 名称](docs/internals.md#name-compaction)，范围包括控制器、渲染器和管道服务。仓库源码保留可读名称。这次构建的两条命令[合计节省 979 字节](docs/validation.md#spinner-handoff)。Watchdog 和引导程序保持原样，便于[已有兼容会话直接热更](docs/validation.md#upgrading-to-shorter-names)。
 
 ```console
 python -I -S -B -X utf8 build.py --write
