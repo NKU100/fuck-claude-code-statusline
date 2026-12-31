@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = (
     "source/assemble_config.py",
     "source/bootstrap.py",
+    "source/compact_names.py",
     "source/controller.py",
     "source/launch_checks.py",
     "source/renderer.py",

@@ -18,7 +18,7 @@ class Transport(unittest.TestCase):
     def setUp(self):
         self.sid = str(uuid.uuid4())
         self.ns = {"__name__": "test"}
-        exec(build.renderer_source(), self.ns)
+        exec(build.shorten(build.renderer_source()), self.ns)
         self.report = []
         env = patch.dict(os.environ, CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_SESSION_ID=self.sid)
         env.start()

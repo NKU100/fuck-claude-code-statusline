@@ -11,6 +11,14 @@ import sys
 import zlib
 
 ROOT = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))  # Direct execution with python -I.
+
+if __package__:
+    from .compact_names import shorten
+else:
+    from compact_names import shorten
+
 WARN_BYTES = 8_000
 MARK = re.compile(r"^: ccs_start_[0-9a-f]{20}; ")
 FLAGS = ' -I -S -B -X utf8 -c '
@@ -85,8 +93,9 @@ def _split(total, body_size, render_size, render_overhead, hook_overhead):
 
 
 def fragment(renderer=None):
-    source = compact_python(renderer_source() if renderer is None else renderer)
-    controller = module_text("controller.py")
+    source = shorten(compact_python(renderer_source() if renderer is None else renderer))
+    controller = shorten(module_text("controller.py"))
+    # Live handoffs compare the exact watchdog and compressed bootstrap.
     guard = module_text("watchdog.py")
     boot = module_text("bootstrap.py")
     tag = sha("\0".join(("b85-hot-v1", WINDOWS, WINDOWS_PYTHON, FLAGS, REQUEST,

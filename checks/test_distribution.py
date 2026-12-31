@@ -194,7 +194,8 @@ class Distribution(unittest.TestCase):
         rows = dict(
             reversed(line.split("  ", 1)) for line in checksums.read_text("utf-8").splitlines()
         )
-        for name in "settings.fragment.json", "update_settings.py", "source/renderer.py", "source/launch_checks.py":
+        for name in ("settings.fragment.json", "update_settings.py", "source/renderer.py",
+                     "source/launch_checks.py", "source/compact_names.py"):
             self.assertEqual(rows[name], hashlib.sha256((copy / name).read_bytes()).hexdigest())
         checksums.write_bytes(b"")
         self.invoke(script, "--check", success=False)

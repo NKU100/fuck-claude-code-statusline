@@ -48,6 +48,14 @@ class Packages(unittest.TestCase):
             line, hook = commands(new)
             self.assertEqual(self.read(new, old), (hook, build.sha(line), build.sha(hook), line))
 
+    def test_plain_and_short_names_can_handoff_in_either_direction(self):
+        with patch.object(build, "shorten", side_effect=lambda source: source):
+            plain = build.fragment()
+        self.assertNotEqual(commands(plain), commands(self.first))
+        for old, new in ((plain, self.first), (self.first, plain)):
+            line, hook = commands(new)
+            self.assertEqual(self.read(new, old), (hook, build.sha(line), build.sha(hook), line))
+
     def test_mixed_or_ambiguous_pairs_are_pending(self):
         for obj in (dict(self.first, hooks=self.second["hooks"]),
                     dict(self.second, hooks=self.first["hooks"]),

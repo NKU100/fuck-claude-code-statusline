@@ -13,7 +13,10 @@ sys.path[:0] = [str(HERE), str(ROOT / "source"), str(ROOT)]
 import build
 import update_settings
 
-PORTABLE = ("test_distribution", "test_launch_checks", "test_stream", "test_package", "test_update")
+PORTABLE = (
+    "test_distribution", "test_launch_checks", "test_stream", "test_compact_names",
+    "test_package", "test_update",
+)
 WINDOWS = (
     "test_auto",
     "test_bash_length",

@@ -56,6 +56,16 @@ class Stream(unittest.TestCase):
     def compare_source(self, actual, expected):
         self.assertEqual(ast.dump(actual), ast.dump(expected))
 
+    def compare_shortened(self, actual, expected):
+        import compact_names
+
+        # The payload contains no symbol table. Recreate the plan from the readable
+        # sources and reverse only its identifier substitutions before comparison.
+        maps = compact_names.plan(expected)
+        inverse = [{short: long for long, short in mapping.items()} for mapping in maps]
+        compact_names.rename(actual, inverse)
+        self.compare_source(actual, expected)
+
     def verify(self, part):
         status, hook = commands(part)
         self.assertEqual(part["statusLine"]["refreshInterval"], 1)
@@ -98,7 +108,7 @@ class Stream(unittest.TestCase):
         self.assertTrue(zlib.decompressobj().decompress(x).startswith(render))
         wanted = original("renderer.py")
         wanted.body.extend(original("service.py").body)
-        self.compare_source(tree(render), wanted)
+        self.compare_shortened(tree(render), wanted)
         controller = tree(worker)
         start = controller.body.pop().value
         self.assertEqual(start.func.id, "entry")
@@ -109,7 +119,7 @@ class Stream(unittest.TestCase):
         protocol = guard + builder.REQUEST + builder.WINDOWS + builder.WINDOWS_PYTHON + builder.FLAGS
         self.assertEqual(ast.literal_eval(args["abi"]), int(builder.sha(protocol)[:16], 16))
         self.compare_source(tree(guard), original("watchdog.py"))
-        self.compare_source(controller, original("controller.py"))
+        self.compare_shortened(controller, original("controller.py"))
         for code in (a, b, bootstrap, guard, render.decode("utf-8"), worker.decode("utf-8")):
             tokens = tokenize.generate_tokens(io.StringIO(code).readline)
             self.assertFalse(any(t.type == tokenize.COMMENT for t in tokens))
