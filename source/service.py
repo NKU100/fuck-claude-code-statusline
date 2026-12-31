@@ -37,7 +37,7 @@ def service(pid, emit, sid=None):
                 if data.endswith(b"\0"):
                     d = json.loads(data[:-1])
                     if isinstance(d, dict) and d.get("session_id") == sid:
-                        send(render(d))
+                        send(render(d, protected=True))
                         emit("served", pid=pid)
                     return
         except (OSError, ValueError, RecursionError):

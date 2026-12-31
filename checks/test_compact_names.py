@@ -154,13 +154,15 @@ def render(value):
         ):
             self.assertEqual(load(build.shorten(source))["render"](5), load(source)["render"](5))
 
-    def test_actual_renderer_matches_source(self):
+    def test_actual_renderer_matches_source_on_both_paths(self):
         source = build.renderer_source()
         before, after = (load(s) for s in (source, build.shorten(source)))
         sample = json.loads((build.ROOT.parent / "examples/status.json").read_bytes())
         with patch("time.time", return_value=1234):
             for payload in (sample, {}, {"model": None, "cost": {"total_cost_usd": -1}}):
-                self.assertEqual(after["render"](payload), before["render"](payload))
+                for protected in (False, True):
+                    self.assertEqual(after["render"](payload, protected=protected),
+                                     before["render"](payload, protected=protected))
         self.assertTrue(callable(after["service"]))
 
     def test_compiler_resolves_the_same_bindings_in_each_shipped_scope(self):

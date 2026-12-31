@@ -36,7 +36,7 @@ def count(value):
     return 0
 
 
-def render(d):
+def render(d, *, protected=False):
     reset, cyan, green, yellow, red, dim = ("\033[%dm" % i for i in (0, 36, 32, 33, 31, 2))
     model = text(obj(d.get("model")).get("display_name")) or "?"
     level = d.get("effort")
@@ -76,7 +76,11 @@ def render(d):
     m, s = divmod(rem, 60)
     clock = f"{h}h{m:02d}m{s:02d}s" if h else f"{m}m{s:02d}s" if m else f"{s}s"
     braille = "⠋⠛⠙⠸⢰⣰⣠⣤⣄⡆⠇⠏"
-    clock = f"{dim}{clock}{reset} {cyan}{braille[int(time.time()) % len(braille)]}{reset}"
+    clock = (
+        f"{dim}{clock}{reset} "
+        f"{cyan if protected or sys.platform != 'win32' else dim}"
+        f"{braille[int(time.time()) % len(braille)]}{reset}"
+    )
     return f" {dim}|{reset} ".join((head, " ".join(stats), diff, clock))
 
 

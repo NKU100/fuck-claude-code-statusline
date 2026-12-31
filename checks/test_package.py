@@ -117,6 +117,36 @@ class Package(unittest.TestCase):
         self.assertEqual(len(v2["hooks"]["SessionStart"]), 2)
         self.assertEqual(v1["hooks"]["SessionStart"][0], v2["hooks"]["SessionStart"][0])
 
+    def test_windows_protection_changes_only_the_spinner_style(self):
+        from unittest.mock import patch
+
+        mod = module(self)
+        payload = {"model": {"display_name": "Probe"}, "protected": True}
+        for source in (mod.renderer_source(), mod.shorten(mod.renderer_source())):
+            ns = {"__name__": "fixture"}
+            exec(source, ns)
+            for tick, frame in enumerate("⠋⠛⠙⠸⢰⣰⣠⣤⣄⡆⠇⠏"):
+                with patch.object(sys, "platform", "win32"), patch("time.time", return_value=tick):
+                    plain = ns["render"](payload)
+                    verified = ns["render"](payload, protected=True)
+                self.assertTrue(plain.startswith("\033[36m[Probe]"))
+                body, _, spinner = plain.rpartition(" ")
+                self.assertEqual(spinner, f"\033[2m{frame}\033[0m")
+                self.assertEqual(verified, f"{body} \033[36m{frame}\033[0m")
+
+    def test_non_windows_standalone_spinner_stays_cyan(self):
+        from unittest.mock import patch
+
+        mod = module(self)
+        for source in (mod.renderer_source(), mod.shorten(mod.renderer_source())):
+            ns = {"__name__": "fixture"}
+            exec(source, ns)
+            for platform in ("darwin", "linux"):
+                with patch.object(sys, "platform", platform), patch("time.time", return_value=3):
+                    line = ns["render"]({"model": {"display_name": "Probe"}})
+                self.assertTrue(line.startswith("\033[36m[Probe]"))
+                self.assertTrue(line.endswith(" \033[36m⠸\033[0m"), line)
+
     def test_cross_platform_renderer_cost_usage_duration(self):
         mod = module(self)
         raw = (HERE.parent / "examples" / "status.json").read_bytes()
@@ -181,13 +211,15 @@ class Package(unittest.TestCase):
         shell = str(BASH.with_name("sh.exe")) if os.name == "nt" else "/bin/sh"
         p = subprocess.run(
             shell_args(shell, cmd, alias),
-            input=b'{"effort":"low","model":{"display_name":"Portable"}}',
+            input=b'{"effort":"low","model":{"display_name":"Portable"},"protected":true}',
             capture_output=True,
             timeout=5,
             env={**os.environ, "OS": "Darwin"},
         )
         self.assertEqual(p.returncode, 0, p.stderr[:210])
-        self.assertIn("[Portable · LOW] 0K/0K(0%)", text(p.stdout))
+        self.assertTrue(text(p.stdout).startswith("[Portable · LOW] 0K/0K(0%)"))
+        if sys.platform != "win32":
+            self.assertRegex(p.stdout.decode("utf-8").rstrip(), r" \033\[36m[⠀-⣿]\033\[0m$")
 
     def test_windows_launcher_fallback_and_no_python(self):
         part = module(self).fragment()
