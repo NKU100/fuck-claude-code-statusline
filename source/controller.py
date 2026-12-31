@@ -151,8 +151,9 @@ def wrapper_path(bash):
 def matches(h, exe, cmd):
     # The Git wrapper may spell argv[0] as bin/../usr/bin/bash.exe.
     argv = _arguments(h)
-    return (_same_file(_image(h), exe) and argv[1:] == ["-c", cmd]
-            and os.path.isabs(argv[0]) and _same_file(os.path.normpath(argv[0]), exe))
+    return (_same_file(_image(h), exe) and len(argv) == 3 and argv[1] == "-c"
+            and os.path.isabs(argv[0]) and _same_file(os.path.normpath(argv[0]), exe)
+            and (cmd(argv[2]) if callable(cmd) else argv[2] == cmd))
 
 
 def identify_shell(shell, pid, command):
@@ -202,11 +203,34 @@ class StatusScope:
         self.service = None
         self.wrapper = wrapper_path(bash)
         self.wrapped = set()
+        self.initial = command
+        self.current = None
+        self.last = None
+        self.ready = False
+
+    def approve(self, cmd):
+        if cmd == self.command:
+            return True
+        if self.current and cmd.startswith(": ccs_") and cmd == self.current():
+            self.command = cmd
+            self.last = None
+            self.ready = False
+            return True
+        return False
+
+    def handoff(self):
+        # A pending command stays covered by the old renderer through cancellation.
+        if self.ready and not any(i.finished is None for i in self.active.values()):
+            # If the file changed again, wait for another successful render before
+            # rechecking. This runs on every debug event, including unrelated ones.
+            self.ready = self.current() == self.command
+            return self.ready
+        return False
 
     def is_render(self, image, argv):
         return (_same_file(image, self.bash) and len(argv) == 3
                 and _same_file(argv[0], self.bash)
-                and argv[1] == "-c" and argv[2] == self.command)
+                and argv[1] == "-c" and self.approve(argv[2]))
 
     def request_pid(self, image, argv):
         if (_same_file(image, self.taskkill) and len(argv) == 5
@@ -248,6 +272,9 @@ class StatusScope:
             job = _ok(_new_job(None, None))
             _ok(_join_job(job, process))
             self.active[pid] = _Render(process, job)
+            if self.command != self.initial:
+                self.last = self.active[pid]
+                self.ready = False
         except BaseException:
             if job:
                 _close(job)
@@ -279,7 +306,7 @@ class StatusScope:
                         return parent
                 return
             image = _image(handle)
-            if _same_file(image, self.wrapper) and matches(handle, self.wrapper, self.command):
+            if _same_file(image, self.wrapper) and matches(handle, self.wrapper, self.approve):
                 self._register(pid, handle)
                 self.wrapped.add(pid)
                 emit("render", pid=pid, wrapped=True)
@@ -352,6 +379,11 @@ class StatusScope:
             # Retaining the object briefly lets us recognize a late cancellation
             # without ever acting on a reused PID.
             item.finished = time.monotonic() - age
+            if item is self.last:
+                try:
+                    self.ready = _winapi.GetExitCodeProcess(item.process) == 0
+                except OSError:
+                    self.ready = False
             expiry = item.finished + 4
             index = len(self.retired)
             while index and self.retired[index - 1][0] > expiry:
@@ -396,8 +428,8 @@ def loaded(path, tag, command_hash):
         raise ValueError("renderer")
     prefix = ": ccs_start_" + tag + "; "
     selected = [h["command"] for s in data["hooks"]["SessionStart"] for h in s["hooks"]
-                if h.get("type") == "command" and h.get("command", "").startswith(prefix)]
-    if len(selected) != 1:
+                if h.get("type") == "command" and h.get("command", "").startswith(": ccs_start_")]
+    if len(selected) != 1 or not selected[0].startswith(prefix):
         raise ValueError("hook")
     return line["command"], selected[0]
 
@@ -526,7 +558,8 @@ def launch(pid, cfg, guard_code=None, path=None):
                 _close(host)
         # Refresh an existing claim before applying the age/debugger gates.
         # They protect new attachments, including when this hook runs much later.
-        lock = claim(pid, birth, binding=(sha(start), sid))
+        # The same watchdog owns the mapping across compatible worker upgrades.
+        lock = claim(pid, birth, binding=(sha(guard_code), sid))
         if not lock:
             emit("rebound", pid=pid)
             return
@@ -537,12 +570,9 @@ def launch(pid, cfg, guard_code=None, path=None):
         os.set_handle_inheritable(lock, True)
         info = subprocess.STARTUPINFO()
         info.lpAttributeList = {"handle_list": [root, lock]}
-        program = sys.orig_argv[sys.orig_argv.index("-c") + 1]
         python = [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c"]
-        command = subprocess.list2cmdline(python + [
-            program, "watch", str(root), sha(start), str(birth), str(lock), resolved])
-        wait_args = python + [guard_code, str(root), str(lock), command, str(path),
-                              sha(cfg[0]), sha(start)]
+        wait_args = python + [guard_code, str(root), str(lock), start, str(path),
+                              sha(cfg[0]), sha(start), str(birth), resolved]
         discard = subprocess.DEVNULL
         p = subprocess.Popen(watchdog_command(wait_args),
                              stdin=discard, stdout=discard, stderr=discard, close_fds=True,
@@ -569,17 +599,18 @@ def follow_children(handle):
         raise OSError("child events unavailable")
 
 
-def dispatch(pid, root=None, rule=None, changed=None):
+def dispatch(pid, root=None, rule=None):
     pending = set()
     event = _Event()
     next_check = time.monotonic() + (1 if rule else 4)
     while True:
+        if rule and rule.handoff():
+            emit("handoff")
+            raise SystemExit(74)
         if time.monotonic() >= next_check:
             if not rule:
                 raise TimeoutError("guard")
-            if changed():
-                emit("rollback")
-                return
+            rule.current()
             next_check = time.monotonic() + 1
         if not _wait(C.byref(event), 200):
             if C.get_last_error() != 121:
@@ -649,7 +680,7 @@ def prime():
         _close(hp)
 
 
-def watch(pid, cfg, current, renderer):
+def watch(pid, cfg, renderer, guard_code, path):
     root = int(sys.argv[2])
     birth, lock = map(int, sys.argv[4:6])
     if sha(cfg[1]) != sys.argv[3]:
@@ -661,15 +692,20 @@ def watch(pid, cfg, current, renderer):
     rule = StatusScope(sys.argv[6], cfg[0], code)
     ns = {"__name__": "statusline"}
     exec(compile(renderer, "<statusLine>", "exec"), ns)
-    def changed():
-        try:
-            return current() != cfg
-        except (OSError, KeyError, TypeError, ValueError, AttributeError):
-            return True
+    # Use the already loaded watchdog's parser. Never execute a candidate
+    # launcher or load a replacement renderer inside the attached worker.
+    probe = {"__name__": "probe"}
+    exec(guard_code, probe)
+    render_hash = sha(cfg[0])
+    def current():
+        pair = probe["enabled"](path, render_hash, sys.argv[3], cfg[1])
+        if pair is False:
+            emit("rollback")
+            raise SystemExit(73)
+        return pair and pair[3]
+    rule.current = current
     prime()
-    if changed():
-        emit("rollback")
-        return
+    current()
     check_pinned(root, pid, birth)
     with session_view(lock) as current_session:
         def serve(child, report):
@@ -680,7 +716,7 @@ def watch(pid, cfg, current, renderer):
         _ok(_attach(pid))
         try:
             _ok(_preserve(False))
-            dispatch(pid, root, rule, changed)
+            dispatch(pid, root, rule)
         finally:
             if _winapi.WaitForSingleObject(root, 0) == 258:
                 _detach(pid)
@@ -705,13 +741,12 @@ def entry(tag, command_hash, guard_code=None, renderer=None):
         base = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
         if not base.is_absolute() or pid <= 0:
             return
-        def current():
-            return loaded(base / "settings.json", tag, command_hash)
-        cfg = current()
+        path = base / "settings.json"
+        cfg = loaded(path, tag, command_hash)
         if len(sys.argv) == 1:
-            launch(pid, cfg, guard_code, base / "settings.json")
+            launch(pid, cfg, guard_code, path)
         elif len(sys.argv) == 7 and sys.argv[1] == "watch":
-            watch(pid, cfg, current, renderer)
+            watch(pid, cfg, renderer, guard_code, path)
     except Exception as exc:
         emit("error", kind=type(exc).__name__, error=getattr(exc, "winerror", None),
              reason=str(exc) if type(exc) == ValueError and len(str(exc)) < 30 else "")

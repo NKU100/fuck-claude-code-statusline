@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import assemble_config as build
 import controller as app
@@ -45,8 +45,9 @@ class Package(unittest.TestCase):
                 {
                     "CLAUDE_CONFIG_DIR": td,
                     "CLAUDE_CODE_ENTRYPOINT": "cli",
-                    "TEMP": td,
-                    "TMP": td,
+                    # Isolate Python diagnostics without changing the Windows
+                    # TEMP and TMP paths that Git Bash uses for its /tmp mount.
+                    "TMPDIR": td,
                     "CLAUDE_STATUSLINE_DIAGNOSTICS": "1",
                     "CLAUDE_CODE_SESSION_ATTENDED": "1",
                     "CLAUDE_PID": "0",
@@ -83,8 +84,7 @@ class Package(unittest.TestCase):
             path = Path(td) / "settings.json"
             env = dict(
                 CLAUDE_CONFIG_DIR=td,
-                TEMP=td,
-                TMP=td,
+                TMPDIR=td,
                 CLAUDE_CODE_ENTRYPOINT="cli",
                 CLAUDE_STATUSLINE_DIAGNOSTICS="1",
                 CLAUDE_CODE_SESSION_ATTENDED="1",
@@ -162,7 +162,7 @@ class Identity(unittest.TestCase):
 
 
 class Supervision(unittest.TestCase):
-    def execute(self, exits, delays=(0, 10, 20), stable=60, allowed=lambda: True, close_at=None):
+    def execute(self, exits, delays=(0, 10, 20), stable=60, allowed=lambda: True):
         mod = guard(self)
         command = [sys.executable, "-I", "-S", "-B", "-c"]
         opts = dict(
@@ -186,8 +186,9 @@ class Supervision(unittest.TestCase):
                 root.stdin.close()
                 root.wait(2)
                 code = 8
-            if code == "stable":
-                script = "import time;time.sleep(.35);raise SystemExit(4)"
+            if code in ("stable", "stable_handoff"):
+                status = 74 if code == "stable_handoff" else 4
+                script = f"import time;time.sleep(.35);raise SystemExit({status})"
             else:
                 script = "import os;os._exit(" + str(code) + ")"
             hp, ht, _, _ = w.CreateProcess(
@@ -235,8 +236,15 @@ class Supervision(unittest.TestCase):
 
     def test_stable_worker_resets_retry_budget(self):
         self.execute([3, "stable", 73], delays=(0,), stable=0.24)
+        self.execute([3, "stable_handoff", 4, 73], delays=(0,), stable=0.24)
 
-    def test_only_unchanged_installation_may_restart(self):
+    def test_handoffs_revalidate_without_using_the_crash_budget(self):
+        checks = Mock(return_value=True)
+        self.execute([74, 74, 4, 73], delays=(0,), allowed=checks)
+        self.assertEqual(checks.call_count, 3)
+        self.execute([74], allowed=lambda: False)
+
+    def test_matching_current_installation_for_recovery(self):
         mod = guard(self)
         obj = build.make(original())
         cmd = obj["statusLine"]["command"]

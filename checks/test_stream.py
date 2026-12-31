@@ -88,7 +88,8 @@ class Stream(unittest.TestCase):
         self.assertEqual(ast.unparse(invoke.args[2]), "blob[:cut]")
         self.compare_source(module, original("bootstrap.py"))
         stream = x + y[:cut]
-        self.assertEqual(ast.literal_eval(invoke.args[1]), sha(stream))
+        self.assertEqual(invoke.args[1].id, "digest")
+        self.assertEqual(ast.literal_eval(args["digest"]), sha(stream))
         reader = zlib.decompressobj()
         plain = reader.decompress(stream)
         self.assertTrue(reader.eof and not reader.unused_data)
@@ -105,6 +106,8 @@ class Stream(unittest.TestCase):
         self.assertEqual(start.args[1].id, "COMMAND_HASH")
         self.assertEqual(start.args[3].id, "RENDER_CODE")
         guard = ast.literal_eval(start.args[2])
+        protocol = guard + builder.REQUEST + builder.WINDOWS + builder.WINDOWS_PYTHON + builder.FLAGS
+        self.assertEqual(ast.literal_eval(args["abi"]), int(builder.sha(protocol)[:16], 16))
         self.compare_source(tree(guard), original("watchdog.py"))
         self.compare_source(controller, original("controller.py"))
         for code in (a, b, bootstrap, guard, render.decode("utf-8"), worker.decode("utf-8")):

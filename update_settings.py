@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-FRAGMENT_SHA256 = "81d17722d4188e3ebeee293077a074f2476438bd7e00cee106bf9c4e819abe6f"
+FRAGMENT_SHA256 = "f8cb1c966c353bb3c4079c7b76f7792861d5fc526ad1c7d8745815771d087c1b"
 MARKER = re.compile(r"^: ccs_start_[a-f0-9]{20}; ")
 
 

@@ -89,8 +89,9 @@ def fragment(renderer=None):
     controller = module_text("controller.py")
     guard = module_text("watchdog.py")
     boot = module_text("bootstrap.py")
-    tag = sha("\0".join(("b85-v3", WINDOWS, WINDOWS_PYTHON, FLAGS, REQUEST,
+    tag = sha("\0".join(("b85-hot-v1", WINDOWS, WINDOWS_PYTHON, FLAGS, REQUEST,
                          source, controller, guard, boot)))[:20]
+    abi = sha(guard + REQUEST + WINDOWS + WINDOWS_PYTHON + FLAGS)[:16]
     entry = f"entry({tag!r}, COMMAND_HASH, {guard!r}, RENDER_CODE)"
     worker = (controller + "\n" + entry).encode()
     first = source.encode()
@@ -99,11 +100,12 @@ def fragment(renderer=None):
 
     body, render_size = _compress(first, worker)
     digest = hashlib.sha256(body).hexdigest()
-    boot += (f'\nbootstrap(expected,"{digest}",blob[:cut])\n'
+    boot += ('\nbootstrap(expected,digest,blob[:cut])\n'
              'if sys.argv[1:2] == ["watch"]: sys.exit(73)\n')
     compile(boot, "<SessionStart>", "exec")
     # Store the binary controller tail and the compressed loader consecutively.
-    # The hash of the final status command lives outside the stream to avoid a cycle.
+    # Keeping both variable hashes outside the loader lets a running watchdog
+    # compare the exact compressed bootstrap across compatible builds.
     text = base64.b85encode(body + zlib.compress(boot.encode(), 9)).decode("ascii")
     required = (render_size + 3) // 4 * 5
 
@@ -117,7 +119,8 @@ def fragment(renderer=None):
 
     def start_command(suffix, cut, expected):
         program = (f'import base64,zlib;blob=base64.b85decode("{suffix}");'
-                   f'cut={cut};expected="{expected}";exec(zlib.decompress(blob[cut:]))')
+                   f'cut={cut};expected="{expected}";digest="{digest}";'
+                   f'abi=0x{abi};exec(zlib.decompress(blob[cut:]))')
         return command(": ccs_start_" + tag + "; ", program, True)
 
     # An empty payload measures the exact shell and quoting overhead. Using the

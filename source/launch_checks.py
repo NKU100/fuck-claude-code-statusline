@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path, PureWindowsPath
-import shlex
 import shutil
 import subprocess
 import sys
@@ -55,16 +54,15 @@ def _estimate(name, size):
 
 def _watchdog_units(hook, bash):
     # Mirror controller.launch with sample handles and creation time. Only the
-    # live controller knows the final paths, handles and nested command line.
-    program, = shlex.split(hook.split(assemble_config.FLAGS, 1)[1])
+    # live controller knows the final paths and handles.
     guard = assemble_config.module_text("watchdog.py")
     python = [sys.executable if os.name == "nt" else "python.exe", "-I", "-S", "-B", "-X", "utf8", "-c"]
     base = os.getenv("CLAUDE_CONFIG_DIR") or PureWindowsPath(os.getenv("USERPROFILE", "")) / ".claude"
     path = str(PureWindowsPath(base) / "settings.json")
     digest = "0" * 64
     root, lock = "1024", "1028"
-    worker = subprocess.list2cmdline([*python, program, "watch", root, digest, "0" * 18, lock, str(bash)])
-    return units(subprocess.list2cmdline([*python, guard, root, lock, worker, path, digest, digest]))
+    return units(subprocess.list2cmdline(
+        [*python, guard, root, lock, hook, path, digest, digest, "0" * 18, str(bash)]))
 
 
 def _probe(shell, script, items):

@@ -60,7 +60,7 @@ class WindowsLength(unittest.TestCase):
                     outcome = "WinError 206, rejected by guard" if size == 32_767 else "intact"
                     print(f"{sys.executable}   {size} {outcome}")
 
-    def test_watchdog_forwards_a_nested_command_at_the_limit(self):
+    def test_watchdog_rebuilds_the_worker_from_a_hook_at_the_limit(self):
         import _winapi
         import assemble_config
         import controller
@@ -75,16 +75,15 @@ class WindowsLength(unittest.TestCase):
         info = subprocess.STARTUPINFO()
         info.lpAttributeList = {"handle_list": [root, lock]}
         guard = assemble_config.module_text("watchdog.py")
-        probe = "import sys,pathlib;pathlib.Path(sys.argv[1]).write_bytes(sys.argv[2].encode());sys.exit(73)"
+        probe = "import sys,pathlib;pathlib.Path(sys.argv[4]).write_bytes(sys.argv[6].encode());sys.exit(73)"
         with tempfile.TemporaryDirectory(prefix="watchdog test ") as temp:
             marker = Path(temp) / "received.txt"
-            worker = PYTHON + [probe, str(marker)]
+            hook = assemble_config.command(": ccs_start_01234567890123456789; ", probe, True)
 
             def command(payload):
-                nested = subprocess.list2cmdline([*worker, payload])
                 return controller.watchdog_command([
-                    *PYTHON, guard, str(root), str(lock), nested, str(Path(temp) / "settings.json"),
-                    "a" * 64, "b" * 64,
+                    *PYTHON, guard, str(root), str(lock), hook, str(Path(temp) / "settings.json"),
+                    "a" * 64, "b" * 64, str(marker), payload,
                 ])
 
             payload = "x" * (32_766 - units(command(TAIL))) + TAIL

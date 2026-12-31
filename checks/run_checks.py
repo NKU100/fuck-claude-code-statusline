@@ -18,6 +18,7 @@ WINDOWS = (
     "test_auto",
     "test_bash_length",
     "test_guard",
+    "test_hot_reload",
     "test_scope",
     "test_identity",
     "test_release",
